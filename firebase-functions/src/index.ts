@@ -18,10 +18,10 @@ import { onSchedule } from 'firebase-functions/v2/scheduler';
 admin.initializeApp();
 const db = admin.firestore();
 
-const DUO_ACTIVATION_PRICE = 20;
-const SPLIT_DIRECT = 10;
-const SPLIT_SECOND = 5;
-const SPLIT_POOL = 5;
+const DUO_ACTIVATION_PRICE = 0.25;
+const SPLIT_DIRECT = 0.1;
+const SPLIT_SECOND = 0.05;
+const SPLIT_POOL = 0.1;
 
 function computeNftLevel(directPartnersCount: number): number {
   return Math.max(1, Math.floor(Math.sqrt(Math.max(0, directPartnersCount) + 1)));
@@ -63,7 +63,7 @@ export const verifyDuoActivationOnChain = onCall(async (request) => {
   if (!cfg.rpcUrl || !cfg.xrockContractAddress || cfg.xrockDecimals === null || !cfg.treasuryWalletAddress) {
     throw new HttpsError(
       'failed-precondition',
-      'Missing TON RPC URL, XROCK Jetton address, decimals, or treasury wallet address.',
+      'Missing TON RPC URL, GRAM Jetton address, decimals, or treasury wallet address.',
     );
   }
 
@@ -142,7 +142,7 @@ export const verifyDuoActivationOnChain = onCall(async (request) => {
 
     if (user.referredByUid) {
       const refDoc = await t.get(db.doc(`userProfiles/${user.referredByUid}`));
-      if (refDoc.exists) {
+      if (refDoc.exists && refDoc.data()?.duoStatus === 'ACTIVE') {
         t.update(refDoc.ref, {
           xrockBalance: admin.firestore.FieldValue.increment(SPLIT_DIRECT),
           updatedAt: now,
@@ -156,7 +156,7 @@ export const verifyDuoActivationOnChain = onCall(async (request) => {
 
     if (user.secondUplineUid) {
       const l2Doc = await t.get(db.doc(`userProfiles/${user.secondUplineUid}`));
-      if (l2Doc.exists) {
+      if (l2Doc.exists && l2Doc.data()?.duoStatus === 'ACTIVE') {
         t.update(l2Doc.ref, {
           xrockBalance: admin.firestore.FieldValue.increment(SPLIT_SECOND),
           updatedAt: now,

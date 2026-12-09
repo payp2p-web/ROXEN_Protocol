@@ -7,9 +7,12 @@ import {
 } from '@shared/blockchain';
 import {
   buildExplorerTxUrl,
+  DUO_ACTIVATION_PRICE,
   formatTimestamp,
   formatTokenAmount,
   formatTransactionType,
+  getRewardTokenSymbol,
+  GRAM_ACTIVATION_SPLIT,
   shortenHash,
 } from '@shared/domain';
 import {
@@ -46,6 +49,7 @@ export function AdminLedgerView({
   const [feedback, setFeedback] = useState<{ type: 'error' | 'success'; text: string } | null>(
     null,
   );
+  const gramSymbol = getRewardTokenSymbol(platformConfig);
 
   const pendingDuo = useMemo(
     () =>
@@ -88,7 +92,7 @@ export function AdminLedgerView({
       await approveDuoActivationTransaction(tx, actor, note);
       setFeedback({
         type: 'success',
-        text: `Approved 20 XROCK DUO activation for User ID ${tx.userId}. 10/5/5 allocation & NFT Level unlock recorded.`,
+        text: `Approved ${DUO_ACTIVATION_PRICE} ${gramSymbol} DUO activation for User ID ${tx.userId}. ${GRAM_ACTIVATION_SPLIT.directReferrer}/${GRAM_ACTIVATION_SPLIT.secondLevelUpline}/${GRAM_ACTIVATION_SPLIT.adminRewardPool} allocation & NFT Level unlock recorded.`,
       });
       await onRefresh();
     } catch (err) {
@@ -108,7 +112,7 @@ export function AdminLedgerView({
       await rejectDuoActivationTransaction(
         tx,
         actor,
-        'On-chain 20 XROCK transfer could not be verified.',
+        `On-chain ${DUO_ACTIVATION_PRICE} ${gramSymbol} transfer could not be verified.`,
       );
       setFeedback({
         type: 'success',
@@ -159,7 +163,7 @@ export function AdminLedgerView({
     if (hash.trim().length < 8) {
       setFeedback({
         type: 'error',
-        text: 'Enter the real on-chain XROCK payout transaction hash.',
+        text: `Enter the real on-chain ${gramSymbol} payout transaction hash.`,
       });
       return;
     }
@@ -190,8 +194,9 @@ export function AdminLedgerView({
             Transactions &amp; Auto Payouts
           </h1>
           <p className="text-sm text-slate-400">
-            Verify on-chain 20 XROCK DUO activations, track direct-to-wallet XROCK referral
-            payouts, and inspect the ledger. Manual user withdrawals are disabled.
+            Verify on-chain {DUO_ACTIVATION_PRICE} {gramSymbol} DUO activations, track
+            direct-to-wallet {gramSymbol} referral payouts, and inspect the ledger. Manual user
+            withdrawals are disabled.
           </p>
         </div>
 
@@ -199,7 +204,7 @@ export function AdminLedgerView({
           {(
             [
               ['PENDING_DUO', `Pending DUO (${pendingDuo.length})`],
-              ['AUTO_PAYOUTS', `XROCK Payouts (${referralPayouts.length})`],
+              ['AUTO_PAYOUTS', `${gramSymbol} Payouts (${referralPayouts.length})`],
               ['ALL', `Full Ledger (${transactions.length})`],
             ] as const
           ).map(([key, label]) => (
@@ -285,7 +290,9 @@ export function AdminLedgerView({
                         className="min-h-[40px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer"
                       >
                         <Check className="w-4 h-4" />
-                        Approve (10/5/5)
+                        Approve ({GRAM_ACTIVATION_SPLIT.directReferrer}/
+                        {GRAM_ACTIVATION_SPLIT.secondLevelUpline}/
+                        {GRAM_ACTIVATION_SPLIT.adminRewardPool})
                       </button>
                       <button
                         type="button"
@@ -321,7 +328,7 @@ export function AdminLedgerView({
         <div className="space-y-4">
           {referralPayouts.length === 0 ? (
             <div className="roxen-glass rounded-2xl p-12 text-center text-sm text-slate-400">
-              No direct-to-wallet XROCK referral payouts recorded yet.
+              No direct-to-wallet {gramSymbol} referral payouts recorded yet.
             </div>
           ) : (
             referralPayouts.map((tx) => {

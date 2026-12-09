@@ -29,9 +29,10 @@ import {
   formatTransactionType,
   getMissingBlockchainConfig,
   getNftProgressionSummary,
+  getRewardTokenSymbol,
+  GRAM_ACTIVATION_SPLIT,
   shortenAddress,
   shortenHash,
-  XROCK_ACTIVATION_SPLIT,
 } from '@shared/domain';
 import { submitPendingDuoActivation } from '@shared/services/userService';
 import {
@@ -246,7 +247,7 @@ export function HomeView({
   const isBlockchainReady = missingConfig.length === 0;
   const referralUrl = buildReferralUrl(profile.userId);
   const miningSymbol = platformConfig?.miningTokenSymbol?.trim() || 'ROXEN';
-  const xrockSymbol = platformConfig?.xrockSymbol?.trim() || 'XROCK';
+  const gramSymbol = getRewardTokenSymbol(platformConfig);
   const progression = getNftProgressionSummary(profile.duoStatus, profile.directPartnersCount);
   const currentDailyRate =
     progression.currentLevel > 0 ? miningRates?.rates?.[String(progression.currentLevel)] : undefined;
@@ -310,7 +311,7 @@ export function HomeView({
     if (cleaned.length < 10) {
       setDuoMessage({
         type: 'error',
-        text: 'Enter a valid on-chain transaction hash (txHash) for your 20 XROCK transfer.',
+        text: `Enter a valid on-chain transaction hash (txHash) for your ${DUO_ACTIVATION_PRICE} ${gramSymbol} transfer.`,
       });
       return;
     }
@@ -451,7 +452,7 @@ export function HomeView({
                 {hideBalance ? '••••••' : formatTokenAmount(profile.xrockBalance)}
               </p>
               <span className="font-display text-lg sm:text-2xl font-semibold text-cyan-100 tracking-wide">
-                {xrockSymbol}
+                {gramSymbol}
               </span>
             </div>
 
@@ -467,7 +468,7 @@ export function HomeView({
               )}
             </p>
             <p className="text-[11px] text-cyan-200/75">
-              Referral {xrockSymbol} rewards auto-send to your connected wallet · No withdrawal needed
+              Referral {gramSymbol} rewards auto-send to your connected wallet · Active DUO required
             </p>
           </div>
 
@@ -488,7 +489,8 @@ export function HomeView({
                 <span>Referral Program</span>
               </h2>
               <p className="text-xs sm:text-sm text-indigo-200/80">
-                Refer &amp; auto-receive {xrockSymbol} in your wallet
+                Refer &amp; earn {GRAM_ACTIVATION_SPLIT.directReferrer} {gramSymbol} direct ·{' '}
+                {GRAM_ACTIVATION_SPLIT.secondLevelUpline} {gramSymbol} 2nd-level (active DUO required)
               </p>
             </div>
           </div>
@@ -583,8 +585,8 @@ export function HomeView({
               </h2>
               <p className="text-xs text-[#FFE066]/90 font-medium">
                 {profile.duoStatus === DuoStatus.ACTIVE
-                  ? 'DUO Active · Full Protocol Access'
-                  : `Single ${DUO_ACTIVATION_PRICE} ${xrockSymbol} Activation · No Levels`}
+                  ? 'DUO Active · Eligible for GRAM Referral Rewards'
+                  : `Single ${DUO_ACTIVATION_PRICE} ${gramSymbol} Activation · Active DUO required for referrals`}
               </p>
             </div>
           </div>
@@ -606,7 +608,7 @@ export function HomeView({
               <div>
                 <h3 className="font-display text-xl font-bold text-white">DUO</h3>
                 <p className="text-xs text-cyan-100/80 mt-0.5">
-                  {DUO_ACTIVATION_PRICE} {xrockSymbol} · Single Membership
+                  {DUO_ACTIVATION_PRICE} {gramSymbol} · Single Membership
                 </p>
               </div>
               <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-[#00F0FF]/25 to-[#0066FF]/35 border border-cyan-300/45 flex items-center justify-center shrink-0 shadow-[0_0_16px_-4px_rgba(0,224,255,0.6)]">
@@ -703,21 +705,21 @@ export function HomeView({
             <div className="grid grid-cols-3 gap-2.5 sm:gap-3 text-center">
               <div className="rounded-xl bg-[#050824]/85 border border-cyan-400/20 p-3">
                 <p className="font-mono tabular-nums text-base sm:text-lg font-bold text-[#00F0FF]">
-                  {XROCK_ACTIVATION_SPLIT.directReferrer} {xrockSymbol}
+                  {GRAM_ACTIVATION_SPLIT.directReferrer} {gramSymbol}
                 </p>
-                <p className="text-[11px] text-slate-300 mt-0.5">Direct referrer</p>
+                <p className="text-[11px] text-slate-300 mt-0.5">Direct referrer (Active DUO)</p>
               </div>
               <div className="rounded-xl bg-[#050824]/85 border border-fuchsia-400/20 p-3">
                 <p className="font-mono tabular-nums text-base sm:text-lg font-bold text-[#F048FF]">
-                  {XROCK_ACTIVATION_SPLIT.secondLevelUpline} {xrockSymbol}
+                  {GRAM_ACTIVATION_SPLIT.secondLevelUpline} {gramSymbol}
                 </p>
-                <p className="text-[11px] text-slate-300 mt-0.5">2nd-level upline</p>
+                <p className="text-[11px] text-slate-300 mt-0.5">2nd-level upline (Active DUO)</p>
               </div>
               <div className="rounded-xl bg-[#050824]/85 border border-indigo-400/25 p-3">
                 <p className="font-mono tabular-nums text-base sm:text-lg font-bold text-white">
-                  {XROCK_ACTIVATION_SPLIT.adminRewardPool} {xrockSymbol}
+                  {GRAM_ACTIVATION_SPLIT.adminRewardPool} {gramSymbol}
                 </p>
-                <p className="text-[11px] text-slate-300 mt-0.5">Admin pool</p>
+                <p className="text-[11px] text-slate-300 mt-0.5">NFT Mining Pool</p>
               </div>
             </div>
 
@@ -749,7 +751,7 @@ export function HomeView({
 
             {profile.duoStatus === DuoStatus.PENDING && (
               <div className="rounded-xl border border-cyan-400/35 bg-cyan-950/25 p-3.5 text-xs sm:text-sm text-cyan-100">
-                Your {DUO_ACTIVATION_PRICE} {xrockSymbol} activation transaction is pending on-chain
+                Your {DUO_ACTIVATION_PRICE} {gramSymbol} activation transaction is pending on-chain
                 verification. Duplicate activation charges are locked until review finishes.
               </div>
             )}
@@ -765,7 +767,7 @@ export function HomeView({
                   >
                     {activating
                       ? 'Awaiting wallet confirmation...'
-                      : `Activate DUO (${DUO_ACTIVATION_PRICE} ${xrockSymbol})`}
+                      : `Activate DUO (${DUO_ACTIVATION_PRICE} ${gramSymbol})`}
                   </button>
                   <button
                     type="button"
@@ -782,7 +784,7 @@ export function HomeView({
                     className="pt-2 space-y-2.5"
                   >
                     <label htmlFor="duo-tx-hash" className="block text-xs text-slate-300">
-                      Already sent {DUO_ACTIVATION_PRICE} {xrockSymbol} to the official treasury
+                      Already sent {DUO_ACTIVATION_PRICE} {gramSymbol} to the official treasury
                       wallet? Submit your real transaction hash for verification:
                     </label>
                     <div className="flex flex-col sm:flex-row gap-2">

@@ -19,9 +19,9 @@ import {
   calculateProportionalXrockReward,
   computeUnlockedNftLevel,
   DUO_ACTIVATION_PRICE,
+  GRAM_ACTIVATION_SPLIT,
   generateRecordId,
   validateImageFile,
-  XROCK_ACTIVATION_SPLIT,
 } from '../domain';
 import {
   AccountStatus,
@@ -152,7 +152,13 @@ export async function savePlatformConfig(
       walletConnectProjectId: (config.walletConnectProjectId || '').trim().slice(0, 400),
       treasuryWalletAddress: (config.treasuryWalletAddress || '').trim().slice(0, 100),
       allowSharedWallets: Boolean(config.allowSharedWallets),
-      xrockSymbol: (config.xrockSymbol || 'XROCK').trim().slice(0, 20),
+      xrockSymbol: (
+        config.xrockSymbol && config.xrockSymbol.trim().toUpperCase() !== 'XROCK'
+          ? config.xrockSymbol
+          : 'GRAM'
+      )
+        .trim()
+        .slice(0, 20),
       xrockContractAddress: (config.xrockContractAddress || '').trim().slice(0, 100),
       xrockDecimals:
         config.xrockDecimals === null || config.xrockDecimals === undefined
@@ -259,12 +265,12 @@ export async function toggleUserSuspension(
 }
 
 /**
- * Approves a verified 20 XROCK DUO Activation atomically:
+ * Approves a verified 0.25 GRAM DUO Activation atomically:
  * - Marks transaction VERIFIED
  * - Sets user duoStatus = ACTIVE, unlocks NFT Level 1+ based on direct referrals
- * - Allocates 10 XROCK -> direct referrer (or unallocated hold if root user)
- * - Allocates 5 XROCK -> second-level upline (or unallocated hold if missing!)
- * - Allocates 5 XROCK -> Admin Reward Pool
+ * - Allocates 0.1 GRAM -> direct referrer ONLY if direct referrer has ACTIVE DUO (else unallocated hold)
+ * - Allocates 0.05 GRAM -> second-level upline ONLY if second-level upline has ACTIVE DUO (else unallocated hold)
+ * - Allocates 0.1 GRAM -> Pool Wallet for NFT mining token price & 30-day distribution
  * - Records every single allocation in /transactions ledger
  */
 export async function approveDuoActivationTransaction(
@@ -351,116 +357,166 @@ export async function approveDuoActivationTransaction(
 
       let addedUnallocated = 0;
 
-      // 4. Allocate 10 XROCK -> Direct Referrer (or unallocated hold if none)
+      // 4. Allocate 0.1 GRAM -> Direct Referrer (MUST have ACTIVE DUO, else unallocated hold)
       if (directRefSnap && directRefSnap.exists()) {
         const directUser = directRefSnap.data() as UserProfile;
-        tx.update(doc(db, 'userProfiles', directUser.uid), {
-          xrockBalance: Number((directUser.xrockBalance + XROCK_ACTIVATION_SPLIT.directReferrer).toFixed(6)),
-          updatedAt: now,
-        });
-        const l1TxId = generateRecordId('com1');
-        tx.set(doc(db, 'transactions', l1TxId), {
-          txId: l1TxId,
-          uid: directUser.uid,
-          userId: directUser.userId,
-          type: TransactionType.DIRECT_REFERRAL_COMMISSION,
-          amount: XROCK_ACTIVATION_SPLIT.directReferrer,
-          tokenSymbol: 'XROCK',
-          status: TransactionStatus.COMPLETED,
-          txHash: latestTx.txHash,
-          walletAddress: directUser.walletAddress || '',
-          relatedUserId: user.userId,
-          notes: (directUser.walletAddress
-            ? `Direct XROCK referral reward auto-routed to wallet ${directUser.walletAddress} (from User${user.userId} DUO activation).`
-            : `Direct XROCK referral reward from User${user.userId} DUO activation (awaiting connected wallet).`
-          ).slice(0, VALIDATION_LIMITS.NOTES_MAX),
-          createdAt: now,
-          updatedAt: now,
-        });
+        if (directUser.duoStatus === DuoStatus.ACTIVE) {
+          tx.update(doc(db, 'userProfiles', directUser.uid), {
+            xrockBalance: Number(
+              (directUser.xrockBalance + GRAM_ACTIVATION_SPLIT.directReferrer).toFixed(6),
+            ),
+            updatedAt: now,
+          });
+          const l1TxId = generateRecordId('com1');
+          tx.set(doc(db, 'transactions', l1TxId), {
+            txId: l1TxId,
+            uid: directUser.uid,
+            userId: directUser.userId,
+            type: TransactionType.DIRECT_REFERRAL_COMMISSION,
+            amount: GRAM_ACTIVATION_SPLIT.directReferrer,
+            tokenSymbol: 'GRAM',
+            status: TransactionStatus.COMPLETED,
+            txHash: latestTx.txHash,
+            walletAddress: directUser.walletAddress || '',
+            relatedUserId: user.userId,
+            notes: (directUser.walletAddress
+              ? `Direct 0.1 GRAM referral reward auto-routed to wallet ${directUser.walletAddress} (from User${user.userId} DUO activation).`
+              : `Direct 0.1 GRAM referral reward from User${user.userId} DUO activation (awaiting connected wallet).`
+            ).slice(0, VALIDATION_LIMITS.NOTES_MAX),
+            createdAt: now,
+            updatedAt: now,
+          });
+        } else {
+          addedUnallocated += GRAM_ACTIVATION_SPLIT.directReferrer;
+          const hold1Id = generateRecordId('hold1');
+          tx.set(doc(db, 'transactions', hold1Id), {
+            txId: hold1Id,
+            uid: actor.uid,
+            userId: 0,
+            type: TransactionType.UNALLOCATED_UPLINE_HOLD,
+            amount: GRAM_ACTIVATION_SPLIT.directReferrer,
+            tokenSymbol: 'GRAM',
+            status: TransactionStatus.COMPLETED,
+            txHash: latestTx.txHash,
+            relatedUserId: user.userId,
+            notes: `Direct referrer User${directUser.userId} DUO is ${directUser.duoStatus} (active DUO required). 0.1 GRAM held in unallocated balance.`.slice(
+              0,
+              VALIDATION_LIMITS.NOTES_MAX,
+            ),
+            createdAt: now,
+            updatedAt: now,
+          });
+        }
       } else {
-        addedUnallocated += XROCK_ACTIVATION_SPLIT.directReferrer;
+        addedUnallocated += GRAM_ACTIVATION_SPLIT.directReferrer;
         const hold1Id = generateRecordId('hold1');
         tx.set(doc(db, 'transactions', hold1Id), {
           txId: hold1Id,
           uid: actor.uid,
           userId: 0,
           type: TransactionType.UNALLOCATED_UPLINE_HOLD,
-          amount: XROCK_ACTIVATION_SPLIT.directReferrer,
-          tokenSymbol: 'XROCK',
+          amount: GRAM_ACTIVATION_SPLIT.directReferrer,
+          tokenSymbol: 'GRAM',
           status: TransactionStatus.COMPLETED,
           txHash: latestTx.txHash,
           relatedUserId: user.userId,
-          notes: `No direct referrer for User${user.userId}. Held in pending Admin allocation balance.`,
+          notes: `No direct referrer for User${user.userId}. 0.1 GRAM held in unallocated balance.`,
           createdAt: now,
           updatedAt: now,
         });
       }
 
-      // 5. Allocate 5 XROCK -> Second-Level Upline (or clearly recorded unallocated hold if missing)
+      // 5. Allocate 0.05 GRAM -> Second-Level Upline (MUST have ACTIVE DUO, else unallocated hold)
       if (secondRefSnap && secondRefSnap.exists()) {
         const secondUser = secondRefSnap.data() as UserProfile;
-        tx.update(doc(db, 'userProfiles', secondUser.uid), {
-          xrockBalance: Number((secondUser.xrockBalance + XROCK_ACTIVATION_SPLIT.secondLevelUpline).toFixed(6)),
-          updatedAt: now,
-        });
-        const l2TxId = generateRecordId('com2');
-        tx.set(doc(db, 'transactions', l2TxId), {
-          txId: l2TxId,
-          uid: secondUser.uid,
-          userId: secondUser.userId,
-          type: TransactionType.SECOND_LEVEL_COMMISSION,
-          amount: XROCK_ACTIVATION_SPLIT.secondLevelUpline,
-          tokenSymbol: 'XROCK',
-          status: TransactionStatus.COMPLETED,
-          txHash: latestTx.txHash,
-          walletAddress: secondUser.walletAddress || '',
-          relatedUserId: user.userId,
-          notes: (secondUser.walletAddress
-            ? `2nd-level XROCK referral reward auto-routed to wallet ${secondUser.walletAddress} (from User${user.userId} DUO activation).`
-            : `2nd-level XROCK referral reward from User${user.userId} DUO activation (awaiting connected wallet).`
-          ).slice(0, VALIDATION_LIMITS.NOTES_MAX),
-          createdAt: now,
-          updatedAt: now,
-        });
+        if (secondUser.duoStatus === DuoStatus.ACTIVE) {
+          tx.update(doc(db, 'userProfiles', secondUser.uid), {
+            xrockBalance: Number(
+              (secondUser.xrockBalance + GRAM_ACTIVATION_SPLIT.secondLevelUpline).toFixed(6),
+            ),
+            updatedAt: now,
+          });
+          const l2TxId = generateRecordId('com2');
+          tx.set(doc(db, 'transactions', l2TxId), {
+            txId: l2TxId,
+            uid: secondUser.uid,
+            userId: secondUser.userId,
+            type: TransactionType.SECOND_LEVEL_COMMISSION,
+            amount: GRAM_ACTIVATION_SPLIT.secondLevelUpline,
+            tokenSymbol: 'GRAM',
+            status: TransactionStatus.COMPLETED,
+            txHash: latestTx.txHash,
+            walletAddress: secondUser.walletAddress || '',
+            relatedUserId: user.userId,
+            notes: (secondUser.walletAddress
+              ? `2nd-level 0.05 GRAM referral reward auto-routed to wallet ${secondUser.walletAddress} (from User${user.userId} DUO activation).`
+              : `2nd-level 0.05 GRAM referral reward from User${user.userId} DUO activation (awaiting connected wallet).`
+            ).slice(0, VALIDATION_LIMITS.NOTES_MAX),
+            createdAt: now,
+            updatedAt: now,
+          });
+        } else {
+          addedUnallocated += GRAM_ACTIVATION_SPLIT.secondLevelUpline;
+          const hold2Id = generateRecordId('hold2');
+          tx.set(doc(db, 'transactions', hold2Id), {
+            txId: hold2Id,
+            uid: actor.uid,
+            userId: 0,
+            type: TransactionType.UNALLOCATED_UPLINE_HOLD,
+            amount: GRAM_ACTIVATION_SPLIT.secondLevelUpline,
+            tokenSymbol: 'GRAM',
+            status: TransactionStatus.COMPLETED,
+            txHash: latestTx.txHash,
+            relatedUserId: user.userId,
+            notes: `2nd-level upline User${secondUser.userId} DUO is ${secondUser.duoStatus} (active DUO required). 0.05 GRAM held in unallocated balance.`.slice(
+              0,
+              VALIDATION_LIMITS.NOTES_MAX,
+            ),
+            createdAt: now,
+            updatedAt: now,
+          });
+        }
       } else {
-        addedUnallocated += XROCK_ACTIVATION_SPLIT.secondLevelUpline;
+        addedUnallocated += GRAM_ACTIVATION_SPLIT.secondLevelUpline;
         const hold2Id = generateRecordId('hold2');
         tx.set(doc(db, 'transactions', hold2Id), {
           txId: hold2Id,
           uid: actor.uid,
           userId: 0,
           type: TransactionType.UNALLOCATED_UPLINE_HOLD,
-          amount: XROCK_ACTIVATION_SPLIT.secondLevelUpline,
-          tokenSymbol: 'XROCK',
+          amount: GRAM_ACTIVATION_SPLIT.secondLevelUpline,
+          tokenSymbol: 'GRAM',
           status: TransactionStatus.COMPLETED,
           txHash: latestTx.txHash,
           relatedUserId: user.userId,
-          notes: `No second-level upline for User${user.userId}. Held in pending Admin allocation balance.`,
+          notes: `No second-level upline for User${user.userId}. 0.05 GRAM held in unallocated balance.`,
           createdAt: now,
           updatedAt: now,
         });
       }
 
-      // 6. Allocate 5 XROCK -> Admin Reward Pool
+      // 6. Allocate 0.1 GRAM -> Pool Wallet for NFT mining token price & distribution
       const poolTxId = generateRecordId('pool');
       tx.set(doc(db, 'transactions', poolTxId), {
         txId: poolTxId,
         uid: actor.uid,
         userId: 0,
         type: TransactionType.ADMIN_POOL_ALLOCATION,
-        amount: XROCK_ACTIVATION_SPLIT.adminRewardPool,
-        tokenSymbol: 'XROCK',
+        amount: GRAM_ACTIVATION_SPLIT.adminRewardPool,
+        tokenSymbol: 'GRAM',
         status: TransactionStatus.COMPLETED,
         txHash: latestTx.txHash,
         relatedUserId: user.userId,
-        notes: `Admin Reward Pool share from User${user.userId} 20 XROCK DUO activation.`,
+        notes: `0.1 GRAM NFT mining distribution pool share from User${user.userId} 0.25 GRAM DUO activation.`,
         createdAt: now,
         updatedAt: now,
       });
 
       tx.set(poolRef, {
         totalXrockReceived: Number((pool.totalXrockReceived + DUO_ACTIVATION_PRICE).toFixed(6)),
-        availablePoolBalance: Number((pool.availablePoolBalance + XROCK_ACTIVATION_SPLIT.adminRewardPool).toFixed(6)),
+        availablePoolBalance: Number(
+          (pool.availablePoolBalance + GRAM_ACTIVATION_SPLIT.adminRewardPool).toFixed(6),
+        ),
         unallocatedUplineBalance: Number((pool.unallocatedUplineBalance + addedUnallocated).toFixed(6)),
         totalXrockDistributed: pool.totalXrockDistributed,
         totalPendingPayouts: pool.totalPendingPayouts,
@@ -474,7 +530,7 @@ export async function approveDuoActivationTransaction(
       action: 'APPROVE_DUO_ACTIVATION',
       targetType: 'transaction',
       targetId: txRecord.txId,
-      summary: `Approved 20 XROCK DUO activation for User ID ${txRecord.userId} (txHash: ${txRecord.txHash}).`,
+      summary: `Approved 0.25 GRAM DUO activation for User ID ${txRecord.userId} (txHash: ${txRecord.txHash}).`,
     });
   } catch (error) {
     if (error instanceof Error && (error.message.includes('already') || error.message.includes('Duplicate'))) {
@@ -579,9 +635,9 @@ export async function updateWithdrawalStatus(
         if (!userSnap.exists()) throw new Error('User not found.');
         const user = userSnap.data() as UserProfile;
 
-        if (latest.tokenSymbol === 'XROCK') {
+        if (latest.tokenSymbol === 'GRAM' || latest.tokenSymbol === 'XROCK') {
           if (user.xrockBalance < latest.amount) {
-            throw new Error('User has insufficient verified XROCK balance.');
+            throw new Error('User has insufficient verified GRAM balance.');
           }
           tx.update(userRef, {
             xrockBalance: Number((user.xrockBalance - latest.amount).toFixed(6)),
@@ -856,11 +912,11 @@ export async function createAndCalculateRewardPeriod(params: {
 }): Promise<{ periodId: string; payoutsCount: number; totalMiningTokens: number }> {
   const { label, startDate, endDate, availableDistributionAmount, pool, users, actor } = params;
   if (availableDistributionAmount <= 0) {
-    throw new Error('Distribution amount must be greater than 0 XROCK.');
+    throw new Error('Distribution amount must be greater than 0 GRAM.');
   }
   if (availableDistributionAmount > pool.availablePoolBalance) {
     throw new Error(
-      `Cannot distribute ${availableDistributionAmount} XROCK — verified Admin Reward Pool balance is only ${pool.availablePoolBalance} XROCK.`,
+      `Cannot distribute ${availableDistributionAmount} GRAM — verified Pool Wallet balance is only ${pool.availablePoolBalance} GRAM.`,
     );
   }
 
@@ -920,7 +976,7 @@ export async function createAndCalculateRewardPeriod(params: {
       action: 'CREATE_REWARD_PERIOD',
       targetType: 'rewardPeriod',
       targetId: periodId,
-      summary: `Calculated 30-day period "${label}" (${availableDistributionAmount} XROCK across ${eligibleUsers.length} user(s)).`,
+      summary: `Calculated 30-day period "${label}" (${availableDistributionAmount} GRAM across ${eligibleUsers.length} user(s)).`,
     });
     return { periodId, payoutsCount: eligibleUsers.length, totalMiningTokens };
   } catch (error) {
@@ -960,7 +1016,7 @@ export async function approveAndDistributeRewardPeriod(params: {
       const pool = poolSnap.data() as RewardPoolConfig;
       if (totalPayoutSum > pool.availablePoolBalance) {
         throw new Error(
-          `Total payout (${totalPayoutSum} XROCK) exceeds verified pool balance (${pool.availablePoolBalance} XROCK).`,
+          `Total payout (${totalPayoutSum} GRAM) exceeds verified pool balance (${pool.availablePoolBalance} GRAM).`,
         );
       }
 
@@ -999,11 +1055,11 @@ export async function approveAndDistributeRewardPeriod(params: {
           userId: p.userId,
           type: TransactionType.XROCK_REWARD,
           amount: p.calculatedXrockReward,
-          tokenSymbol: 'XROCK',
+          tokenSymbol: 'GRAM',
           status: TransactionStatus.COMPLETED,
           txHash: txHash.trim().slice(0, VALIDATION_LIMITS.TX_HASH_MAX),
           relatedUserId: null,
-          notes: `30-day proportional XROCK reward for "${period.label}".`,
+          notes: `30-day proportional GRAM reward for "${period.label}".`,
           createdAt: now,
           updatedAt: now,
         });
@@ -1028,7 +1084,7 @@ export async function approveAndDistributeRewardPeriod(params: {
       action: 'DISTRIBUTE_REWARD_PERIOD',
       targetType: 'rewardPeriod',
       targetId: period.periodId,
-      summary: `Distributed ${totalPayoutSum.toFixed(4)} XROCK for period "${period.label}" across ${payouts.length} member(s).`,
+      summary: `Distributed ${totalPayoutSum.toFixed(4)} GRAM for period "${period.label}" across ${payouts.length} member(s).`,
     });
   } catch (error) {
     if (error instanceof Error && (error.message.includes('already') || error.message.includes('exceeds'))) {

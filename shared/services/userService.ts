@@ -411,7 +411,7 @@ export async function submitPendingDuoActivation(params: {
         userId,
         type: TransactionType.DUO_ACTIVATION,
         amount: DUO_ACTIVATION_PRICE,
-        tokenSymbol: 'XROCK',
+        tokenSymbol: 'GRAM',
         status: TransactionStatus.PENDING,
         txHash: cleanHash,
         walletAddress: walletAddress.trim().slice(0, VALIDATION_LIMITS.WALLET_MAX),

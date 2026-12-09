@@ -6,13 +6,21 @@ import {
   VALIDATION_LIMITS,
 } from './types';
 
-export const DUO_ACTIVATION_PRICE = 20;
+export const DUO_ACTIVATION_PRICE = 0.25;
 
-export const XROCK_ACTIVATION_SPLIT = {
-  directReferrer: 10,
-  secondLevelUpline: 5,
-  adminRewardPool: 5,
+export const GRAM_ACTIVATION_SPLIT = {
+  directReferrer: 0.1,
+  secondLevelUpline: 0.05,
+  adminRewardPool: 0.1,
 } as const;
+
+export const XROCK_ACTIVATION_SPLIT = GRAM_ACTIVATION_SPLIT;
+
+export function getRewardTokenSymbol(config?: PlatformConfig | null): string {
+  const raw = config?.xrockSymbol?.trim();
+  if (!raw || raw.toUpperCase() === 'XROCK') return 'GRAM';
+  return raw;
+}
 
 export const DEFAULT_EMPTY_PLATFORM_CONFIG: Omit<PlatformConfig, 'updatedAt' | 'updatedByUid'> = {
   platformName: 'ROXEN',
@@ -26,7 +34,7 @@ export const DEFAULT_EMPTY_PLATFORM_CONFIG: Omit<PlatformConfig, 'updatedAt' | '
   walletConnectProjectId: '',
   treasuryWalletAddress: '',
   allowSharedWallets: false,
-  xrockSymbol: 'XROCK',
+  xrockSymbol: 'GRAM',
   xrockContractAddress: '',
   xrockDecimals: null,
   duoActivationPrice: DUO_ACTIVATION_PRICE,
@@ -142,9 +150,9 @@ export function getMissingBlockchainConfig(config: PlatformConfig | null): strin
   if (!config?.networkName?.trim()) missing.push('Blockchain Network Name');
   if (!config?.chainId?.trim()) missing.push('Chain ID');
   if (!config?.rpcUrl?.trim()) missing.push('RPC Endpoint URL');
-  if (!config?.xrockContractAddress?.trim()) missing.push('XROCK Token Contract Address');
+  if (!config?.xrockContractAddress?.trim()) missing.push('GRAM Token Contract Address');
   if (config?.xrockDecimals === null || config?.xrockDecimals === undefined) {
-    missing.push('XROCK Token Decimals');
+    missing.push('GRAM Token Decimals');
   }
   if (!config?.treasuryWalletAddress?.trim()) missing.push('Treasury Receiver Wallet Address');
   return missing;
@@ -188,13 +196,13 @@ export function formatTransactionType(type: TransactionType): string {
     [TransactionType.DUO_ACTIVATION]: 'DUO Activation',
     [TransactionType.DIRECT_REFERRAL_COMMISSION]: 'Direct Referral Commission',
     [TransactionType.SECOND_LEVEL_COMMISSION]: 'Second-Level Commission',
-    [TransactionType.ADMIN_POOL_ALLOCATION]: 'Admin Reward Pool',
+    [TransactionType.ADMIN_POOL_ALLOCATION]: 'NFT Mining Pool Share',
     [TransactionType.UNALLOCATED_UPLINE_HOLD]: 'Unallocated Upline Hold',
     [TransactionType.MINING_ACCRUAL]: 'Mining Accrual',
     [TransactionType.NFT_LEVEL_UNLOCK]: 'NFT Level Unlock',
     [TransactionType.AIRDROP_ALLOCATION]: 'Airdrop Allocation',
     [TransactionType.AIRDROP_CLAIM]: 'Airdrop Claim',
-    [TransactionType.XROCK_REWARD]: 'XROCK Reward',
+    [TransactionType.XROCK_REWARD]: 'GRAM Reward',
     [TransactionType.WITHDRAWAL]: 'Withdrawal',
     [TransactionType.REFUND_REVERSAL]: 'Refund / Reversal',
   };

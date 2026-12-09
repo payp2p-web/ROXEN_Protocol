@@ -5,6 +5,7 @@ import {
   formatTokenAmount,
   formatTransactionType,
   getMissingBlockchainConfig,
+  getRewardTokenSymbol,
   shortenHash,
 } from '@shared/domain';
 import {
@@ -32,7 +33,7 @@ export function AdminOverview({
   platformConfig,
   onNavigate,
 }: AdminOverviewProps) {
-  const xrockSymbol = platformConfig?.xrockSymbol?.trim() || 'XROCK';
+  const gramSymbol = getRewardTokenSymbol(platformConfig);
   const miningSymbol = platformConfig?.miningTokenSymbol?.trim() || 'ROXEN';
   const missingConfig = getMissingBlockchainConfig(platformConfig);
 
@@ -65,28 +66,28 @@ export function AdminOverview({
       sub: miningSymbol,
     },
     {
-      label: `Total ${xrockSymbol} Received`,
+      label: `Total ${gramSymbol} Received`,
       value: formatTokenAmount(rewardPool?.totalXrockReceived ?? 0),
       sub: 'From verified DUO activations',
     },
     {
       label: 'Available Reward Pool',
       value: formatTokenAmount(rewardPool?.availablePoolBalance ?? 0),
-      sub: `${xrockSymbol} ready for 30-day pool`,
+      sub: `${gramSymbol} ready for 30-day pool`,
     },
     {
       label: 'Unallocated Upline Hold',
       value: formatTokenAmount(rewardPool?.unallocatedUplineBalance ?? 0),
-      sub: `${xrockSymbol} pending Admin review`,
+      sub: `${gramSymbol} pending Admin review`,
     },
     {
-      label: `Total ${xrockSymbol} Distributed`,
+      label: `Total ${gramSymbol} Distributed`,
       value: formatTokenAmount(rewardPool?.totalXrockDistributed ?? 0),
       sub: 'Completed 30-day payouts',
     },
     {
-      label: `Auto ${xrockSymbol} Payouts`,
-      value: `${formatTokenAmount(autoReferralAmount)} ${xrockSymbol}`,
+      label: `Auto ${gramSymbol} Payouts`,
+      value: `${formatTokenAmount(autoReferralAmount)} ${gramSymbol}`,
       sub: `${autoReferralPayouts.length} direct wallet payout(s)`,
     },
   ];

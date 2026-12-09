@@ -14,9 +14,12 @@ import { connectTonWallet } from '@shared/blockchain';
 import { UserAvatar } from '@shared/components/RoxenMark';
 import {
   buildExplorerTxUrl,
+  DUO_ACTIVATION_PRICE,
   formatTimestamp,
   formatTokenAmount,
   formatTransactionType,
+  getRewardTokenSymbol,
+  GRAM_ACTIVATION_SPLIT,
   shortenHash,
   validateImageFile,
 } from '@shared/domain';
@@ -69,7 +72,7 @@ export function ProfileView({
     null,
   );
 
-  const xrockSymbol = platformConfig?.xrockSymbol?.trim() || 'XROCK';
+  const gramSymbol = getRewardTokenSymbol(platformConfig);
   const miningSymbol = platformConfig?.miningTokenSymbol?.trim() || 'ROXEN';
   const telegramUrl = platformConfig?.telegramUrl?.trim() || '';
 
@@ -388,7 +391,7 @@ export function ProfileView({
               <p className="text-sm text-slate-300">No TON wallet connected.</p>
               <p className="text-xs text-slate-400 leading-relaxed">
                 Connect a wallet on The Open Network (Tonkeeper, Wallet in Telegram, MyTonWallet, or
-                Tonhub) via TON Connect to receive automatic XROCK referral payouts.
+                Tonhub) via TON Connect to receive automatic {gramSymbol} referral payouts.
               </p>
             </div>
           )}
@@ -411,7 +414,7 @@ export function ProfileView({
           <div className="space-y-4">
             <div className="flex items-center justify-between gap-2">
               <h2 className="font-display text-lg font-semibold text-white">
-                Automatic {xrockSymbol} Payouts
+                Automatic {gramSymbol} Payouts
               </h2>
               <span
                 className={`text-xs font-semibold ${
@@ -423,14 +426,14 @@ export function ProfileView({
             </div>
             <p className="text-xs sm:text-sm text-indigo-100/80 leading-relaxed">
               Manual withdrawals are disabled. Whenever a member joins with your referral link and
-              completes a verified 20 {xrockSymbol} DUO activation, your referral reward is sent
-              automatically to your connected wallet.
+              completes a verified {DUO_ACTIVATION_PRICE} {gramSymbol} DUO activation, your referral
+              reward is sent automatically to your connected wallet (active DUO required).
             </p>
             <div className="grid grid-cols-2 gap-3 text-sm">
               <div className="roxen-subcard-cyan rounded-xl p-3.5">
-                <p className="text-xs text-slate-300">Total {xrockSymbol} Earned</p>
+                <p className="text-xs text-slate-300">Total {gramSymbol} Earned</p>
                 <p className="font-mono tabular-nums text-lg font-bold text-[#00F0FF] mt-0.5">
-                  {formatTokenAmount(profile.xrockBalance)} {xrockSymbol}
+                  {formatTokenAmount(profile.xrockBalance)} {gramSymbol}
                 </p>
               </div>
               <div className="roxen-subcard-magenta rounded-xl p-3.5">
@@ -442,7 +445,9 @@ export function ProfileView({
             </div>
           </div>
           <p className="text-xs text-cyan-200/75 pt-2 border-t border-cyan-400/15">
-            Direct referral: 10 {xrockSymbol} · 2nd-level upline: 5 {xrockSymbol} · NFT Mining coin:{' '}
+            Direct referral: {GRAM_ACTIVATION_SPLIT.directReferrer} {gramSymbol} (active DUO) ·
+            2nd-level upline: {GRAM_ACTIVATION_SPLIT.secondLevelUpline} {gramSymbol} (active DUO) ·
+            Mining Pool: {GRAM_ACTIVATION_SPLIT.adminRewardPool} {gramSymbol} · NFT Mining coin:{' '}
             {miningSymbol}
           </p>
         </div>
@@ -497,7 +502,7 @@ export function ProfileView({
               [
                 ['ALL', 'All'],
                 ['DUO', 'DUO'],
-                ['COMMISSIONS', 'Auto XROCK'],
+                ['COMMISSIONS', `Auto ${gramSymbol}`],
                 ['MINING', 'Mining'],
                 ['REWARDS', 'Rewards'],
               ] as const

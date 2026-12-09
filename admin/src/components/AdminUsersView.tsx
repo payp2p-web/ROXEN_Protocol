@@ -111,7 +111,7 @@ export function AdminUsersView({ users, actor, onRefresh }: AdminUsersViewProps)
                   <th className="py-3 px-4 font-medium">Wallet</th>
                   <th className="py-3 px-4 font-medium">DUO / NFT</th>
                   <th className="py-3 px-4 font-medium text-right">Direct / Team</th>
-                  <th className="py-3 px-4 font-medium text-right">Mining / XROCK</th>
+                  <th className="py-3 px-4 font-medium text-right">Mining / GRAM</th>
                   <th className="py-3 px-4 font-medium">Status</th>
                   <th className="py-3 px-4 font-medium text-right">Actions</th>
                 </tr>
@@ -154,7 +154,7 @@ export function AdminUsersView({ users, actor, onRefresh }: AdminUsersViewProps)
                     </td>
                     <td className="py-3 px-4 text-right font-mono tabular-nums text-xs whitespace-nowrap">
                       <p className="text-white">{formatTokenAmount(u.miningTokenBalance)}</p>
-                      <p className="text-sky-300">{formatTokenAmount(u.xrockBalance)} XROCK</p>
+                      <p className="text-sky-300">{formatTokenAmount(u.xrockBalance)} GRAM</p>
                     </td>
                     <td className="py-3 px-4 text-xs whitespace-nowrap">
                       <span

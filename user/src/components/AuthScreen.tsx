@@ -10,9 +10,10 @@ import {
 import { RoxenMark } from '@shared/components/RoxenMark';
 import {
   DUO_ACTIVATION_PRICE,
+  getRewardTokenSymbol,
+  GRAM_ACTIVATION_SPLIT,
   parseReferralParam,
   shortenAddress,
-  XROCK_ACTIVATION_SPLIT,
 } from '@shared/domain';
 import { lookupReferralByUserId } from '@shared/services/userService';
 import type { TonWalletOption } from '@shared/blockchain';
@@ -60,7 +61,7 @@ export function AuthScreen({
   );
 
   const brandName = platformConfig?.platformName || 'ROXEN';
-  const xrockSymbol = platformConfig?.xrockSymbol?.trim() || 'XROCK';
+  const gramSymbol = getRewardTokenSymbol(platformConfig);
   const miningSymbol = platformConfig?.miningTokenSymbol?.trim() || 'ROXEN';
 
   // Close connect modal automatically once wallet connects & moves to registration
@@ -296,7 +297,7 @@ export function AuthScreen({
             onClick={() => setMenuOpen(false)}
             className="block py-2 text-sm text-indigo-100 hover:text-white"
           >
-            DUO Program ({DUO_ACTIVATION_PRICE} {xrockSymbol})
+            DUO Program ({DUO_ACTIVATION_PRICE} {gramSymbol})
           </a>
           <a
             href="#nft-levels"
@@ -332,7 +333,7 @@ export function AuthScreen({
 
           <p className="text-[15px] sm:text-base text-indigo-100/80 leading-relaxed max-w-xl mx-auto">
             {brandName} combines DUO activation, direct referral networking, NFT Mining, and a
-            30-day {xrockSymbol} reward pool in one platform. Receive your permanent serial User ID
+            30-day {gramSymbol} reward pool in one platform. Receive your permanent serial User ID
             and track every verified transaction directly from your dashboard.
           </p>
 
@@ -386,30 +387,30 @@ export function AuthScreen({
             <div className="roxen-subcard-cyan rounded-2xl p-5 space-y-1.5">
               <p className="text-xs text-indigo-200/80">DUO Activation</p>
               <p className="font-mono tabular-nums text-xl font-bold text-white">
-                {DUO_ACTIVATION_PRICE} {xrockSymbol}
+                {DUO_ACTIVATION_PRICE} {gramSymbol}
               </p>
               <p className="text-xs text-cyan-200/75">Single membership · No levels</p>
             </div>
             <div className="roxen-subcard-cyan rounded-2xl p-5 space-y-1.5">
               <p className="text-xs text-indigo-200/80">Direct Referrer</p>
               <p className="font-mono tabular-nums text-xl font-bold text-[#00F0FF]">
-                {XROCK_ACTIVATION_SPLIT.directReferrer} {xrockSymbol}
+                {GRAM_ACTIVATION_SPLIT.directReferrer} {gramSymbol}
               </p>
-              <p className="text-xs text-cyan-200/75">Auto-sent to connected wallet</p>
+              <p className="text-xs text-cyan-200/75">Active DUO required · Auto-sent</p>
             </div>
             <div className="roxen-subcard-magenta rounded-2xl p-5 space-y-1.5">
               <p className="text-xs text-indigo-200/80">2nd-Level Upline</p>
               <p className="font-mono tabular-nums text-xl font-bold text-[#F048FF]">
-                {XROCK_ACTIVATION_SPLIT.secondLevelUpline} {xrockSymbol}
+                {GRAM_ACTIVATION_SPLIT.secondLevelUpline} {gramSymbol}
               </p>
-              <p className="text-xs text-fuchsia-200/75">Auto-sent to connected wallet</p>
+              <p className="text-xs text-fuchsia-200/75">Active DUO required · Auto-sent</p>
             </div>
             <div className="roxen-subcard-magenta rounded-2xl p-5 space-y-1.5">
-              <p className="text-xs text-indigo-200/80">Admin Reward Pool</p>
+              <p className="text-xs text-indigo-200/80">NFT Mining Pool</p>
               <p className="font-mono tabular-nums text-xl font-bold text-white">
-                {XROCK_ACTIVATION_SPLIT.adminRewardPool} {xrockSymbol}
+                {GRAM_ACTIVATION_SPLIT.adminRewardPool} {gramSymbol}
               </p>
-              <p className="text-xs text-fuchsia-200/75">Funds 30-day {xrockSymbol} pool</p>
+              <p className="text-xs text-fuchsia-200/75">Token price &amp; pool distribution</p>
             </div>
           </div>
 
@@ -433,7 +434,7 @@ export function AuthScreen({
                 Activate DUO &amp; unlock Mining
               </h3>
               <p className="text-xs text-slate-400 leading-relaxed">
-                Verify your {DUO_ACTIVATION_PRICE} {xrockSymbol} transfer to unlock NFT Mining
+                Verify your {DUO_ACTIVATION_PRICE} {gramSymbol} transfer to unlock NFT Mining
                 Level 1 and accrue {miningSymbol} on a 24-hour schedule.
               </p>
             </div>
@@ -444,7 +445,7 @@ export function AuthScreen({
               </h3>
               <p className="text-xs text-slate-400 leading-relaxed">
                 Invite direct partners using your referral link to unlock higher NFT Mining levels
-                (3, 8, 15, 24, 35, 48...) and participate in 30-day proportional {xrockSymbol}{' '}
+                (3, 8, 15, 24, 35, 48...) and participate in 30-day proportional {gramSymbol}{' '}
                 distributions.
               </p>
             </div>

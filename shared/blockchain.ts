@@ -5,7 +5,7 @@ import {
   toUserFriendlyAddress,
   type Wallet,
 } from '@tonconnect/ui';
-import { DUO_ACTIVATION_PRICE, getMissingBlockchainConfig } from './domain';
+import { DUO_ACTIVATION_PRICE, getMissingBlockchainConfig, getRewardTokenSymbol } from './domain';
 import type { PlatformConfig } from './types';
 
 export type TonWalletOption = 'tonkeeper' | 'telegram-wallet' | 'mytonwallet' | 'tonhub' | 'all';
@@ -299,7 +299,7 @@ export async function disconnectTonWallet(): Promise<void> {
 /**
  * Initiates a real TON Connect transaction for DUO activation to the Admin-configured
  * TON treasury receiver wallet. Never simulates or fakes a transaction.
- * Note: For Jetton (XROCK) transfers, forward fee is attached as 0.05 TON gas;
+ * Note: For Jetton (GRAM) transfers, forward fee is attached as 0.05 TON gas;
  * if using a custom Jetton transfer smart contract or treasury receiver, set the
  * TON address in Admin Settings.
  */
@@ -340,7 +340,7 @@ export async function sendDuoActivationTransaction(
   }
 
   // Send 0.05 TON gas attachment with DUO activation intent via TON Connect.
-  // For exact XROCK Jetton transfer, send 20 XROCK directly from Tonkeeper/Wallet to the
+  // For exact GRAM Jetton transfer, send 0.25 GRAM directly from Tonkeeper/Wallet to the
   // configured treasury TON address and submit your transaction hash if preferred.
   const decimals = config.xrockDecimals ?? 9;
   const isNativeTon = config.xrockContractAddress!.trim().toUpperCase() === 'TON';
@@ -366,7 +366,7 @@ export async function sendDuoActivationTransaction(
 
 /**
  * Initiates a real TON Connect payout transaction directly to a referrer's connected TON wallet.
- * Used by Admin inside the XROCK Payouts tab when sending from the connected treasury wallet.
+ * Used by Admin inside the GRAM Payouts tab when sending from the connected treasury wallet.
  */
 export async function sendXrockDirectPayout(
   toAddress: string,
@@ -377,7 +377,7 @@ export async function sendXrockDirectPayout(
     throw new Error('Recipient wallet is not a valid TON network address (EQ.../UQ...).');
   }
   if (!config?.xrockContractAddress?.trim()) {
-    throw new Error('XROCK Jetton master address is not configured in Admin Settings.');
+    throw new Error('GRAM Jetton master address is not configured in Admin Settings.');
   }
 
   const ui = getTonConnectUI(config.walletConnectProjectId);
@@ -483,7 +483,7 @@ export async function verifyTonTransferReceipt(
       return {
         verified: true,
         status: 'VERIFIED',
-        message: `Confirmed TON transaction on TonCenter for ${expectedAmount} ${config.xrockSymbol || 'XROCK'} (masterchain seqno #${mcBlock ?? 'confirmed'}). Verify Jetton transfer amount in explorer before approving.`,
+        message: `Confirmed TON transaction on TonCenter for ${expectedAmount} ${getRewardTokenSymbol(config)} (masterchain seqno #${mcBlock ?? 'confirmed'}). Verify Jetton transfer amount in explorer before approving.`,
         blockNumber: mcBlock,
       };
     }
@@ -510,7 +510,7 @@ export async function verifyTonTransferReceipt(
     return {
       verified: true,
       status: 'VERIFIED',
-      message: `Confirmed TON transaction for ${expectedAmount} ${config.xrockSymbol || 'XROCK'} (masterchain seqno #${data.mc_block_seqno ?? 'confirmed'}). Verify Jetton transfer amount in explorer before approving.`,
+      message: `Confirmed TON transaction for ${expectedAmount} ${getRewardTokenSymbol(config)} (masterchain seqno #${data.mc_block_seqno ?? 'confirmed'}). Verify Jetton transfer amount in explorer before approving.`,
       blockNumber: data.mc_block_seqno,
       fromAddress: data.in_msg?.source?.address,
       toAddress: data.in_msg?.destination?.address,

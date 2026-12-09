@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Calculator, CheckCircle2, Coins } from 'lucide-react';
-import { formatTokenAmount } from '@shared/domain';
+import { formatTokenAmount, getRewardTokenSymbol, GRAM_ACTIVATION_SPLIT } from '@shared/domain';
 import {
   approveAndDistributeRewardPeriod,
   createAndCalculateRewardPeriod,
@@ -48,7 +48,7 @@ export function AdminRewardsView({
     null,
   );
 
-  const xrockSymbol = platformConfig?.xrockSymbol?.trim() || 'XROCK';
+  const gramSymbol = getRewardTokenSymbol(platformConfig);
   const availablePool = rewardPool?.availablePoolBalance ?? 0;
   const unallocatedPool = rewardPool?.unallocatedUplineBalance ?? 0;
 
@@ -57,13 +57,13 @@ export function AdminRewardsView({
     setFeedback(null);
     const amount = Number.parseFloat(distributionAmount);
     if (!label.trim() || !Number.isFinite(amount) || amount <= 0) {
-      setFeedback({ type: 'error', text: 'Enter a period label and valid positive XROCK amount.' });
+      setFeedback({ type: 'error', text: `Enter a period label and valid positive ${gramSymbol} amount.` });
       return;
     }
     if (!rewardPool || amount > rewardPool.availablePoolBalance) {
       setFeedback({
         type: 'error',
-        text: `Cannot exceed verified available Admin Reward Pool (${formatTokenAmount(availablePool)} ${xrockSymbol}).`,
+        text: `Cannot exceed verified available Admin Reward Pool (${formatTokenAmount(availablePool)} ${gramSymbol}).`,
       });
       return;
     }
@@ -141,7 +141,7 @@ export function AdminRewardsView({
     <div className="space-y-8">
       <div className="space-y-1">
         <h1 className="font-display text-2xl sm:text-3xl font-bold text-white">
-          30-Day {xrockSymbol} Reward Distribution
+          30-Day {gramSymbol} Reward Distribution
         </h1>
         <p className="text-sm text-slate-400">
           Proportional formula: (User Eligible ROXEN ÷ Total Eligible ROXEN) × Available
@@ -154,21 +154,23 @@ export function AdminRewardsView({
         <div className="roxen-glass rounded-2xl p-5 space-y-1">
           <p className="text-xs text-slate-400">Available Admin Reward Pool</p>
           <p className="font-mono tabular-nums text-2xl font-semibold text-emerald-300">
-            {formatTokenAmount(availablePool)} {xrockSymbol}
+            {formatTokenAmount(availablePool)} {gramSymbol}
           </p>
-          <p className="text-xs text-slate-500">Verified 5 {xrockSymbol} per DUO activation</p>
+          <p className="text-xs text-slate-500">
+            Verified {GRAM_ACTIVATION_SPLIT.adminRewardPool} {gramSymbol} per DUO activation (NFT mining pool)
+          </p>
         </div>
         <div className="roxen-glass rounded-2xl p-5 space-y-1">
           <p className="text-xs text-slate-400">Unallocated Upline Hold Balance</p>
           <p className="font-mono tabular-nums text-2xl font-semibold text-amber-300">
-            {formatTokenAmount(unallocatedPool)} {xrockSymbol}
+            {formatTokenAmount(unallocatedPool)} {gramSymbol}
           </p>
-          <p className="text-xs text-slate-500">Held when 1st/2nd upline does not exist</p>
+          <p className="text-xs text-slate-500">Held when 1st/2nd upline is missing or DUO inactive</p>
         </div>
         <div className="roxen-glass rounded-2xl p-5 space-y-1">
-          <p className="text-xs text-slate-400">Total {xrockSymbol} Distributed</p>
+          <p className="text-xs text-slate-400">Total {gramSymbol} Distributed</p>
           <p className="font-mono tabular-nums text-2xl font-semibold text-white">
-            {formatTokenAmount(rewardPool?.totalXrockDistributed ?? 0)} {xrockSymbol}
+            {formatTokenAmount(rewardPool?.totalXrockDistributed ?? 0)} {gramSymbol}
           </p>
           <p className="text-xs text-slate-500">Across completed 30-day periods</p>
         </div>
@@ -229,7 +231,7 @@ export function AdminRewardsView({
             </div>
             <div>
               <label className="block text-xs text-slate-300 mb-1">
-                Distribution Amount ({xrockSymbol}) — Max {formatTokenAmount(availablePool)}
+                Distribution Amount ({gramSymbol}) — Max {formatTokenAmount(availablePool)}
               </label>
               <input
                 type="number"
@@ -272,7 +274,7 @@ export function AdminRewardsView({
                   <div>
                     <p className="text-sm font-semibold text-white">{p.label}</p>
                     <p className="text-xs text-slate-400 font-mono tabular-nums">
-                      {formatTokenAmount(p.availableDistributionAmount)} {xrockSymbol} ·{' '}
+                      {formatTokenAmount(p.availableDistributionAmount)} {gramSymbol} ·{' '}
                       {p.participatingUsersCount} user(s) · {p.status}
                     </p>
                   </div>
@@ -299,7 +301,7 @@ export function AdminRewardsView({
                 {selectedPeriod.label} · {selectedPeriod.status}
               </h2>
               <p className="text-xs text-slate-400 font-mono tabular-nums">
-                Pool: {formatTokenAmount(selectedPeriod.availableDistributionAmount)} {xrockSymbol}{' '}
+                Pool: {formatTokenAmount(selectedPeriod.availableDistributionAmount)} {gramSymbol}{' '}
                 · Total Eligible Mining Tokens:{' '}
                 {formatTokenAmount(selectedPeriod.totalEligibleMiningTokens)}
               </p>
@@ -340,7 +342,7 @@ export function AdminRewardsView({
                     <th className="py-2.5 pr-4 font-medium">User</th>
                     <th className="py-2.5 pr-4 font-medium text-right">Eligible Mining Tokens</th>
                     <th className="py-2.5 pr-4 font-medium text-right">Share %</th>
-                    <th className="py-2.5 pr-4 font-medium text-right">Calculated {xrockSymbol}</th>
+                    <th className="py-2.5 pr-4 font-medium text-right">Calculated {gramSymbol}</th>
                     <th className="py-2.5 font-medium text-right">Status</th>
                   </tr>
                 </thead>
@@ -363,7 +365,7 @@ export function AdminRewardsView({
                           {pct.toFixed(2)}%
                         </td>
                         <td className="py-2.5 pr-4 text-right font-mono tabular-nums text-emerald-300 font-medium">
-                          {formatTokenAmount(row.calculatedXrockReward, 6)} {xrockSymbol}
+                          {formatTokenAmount(row.calculatedXrockReward, 6)} {gramSymbol}
                         </td>
                         <td className="py-2.5 text-right text-xs text-slate-300">{row.status}</td>
                       </tr>

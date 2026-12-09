@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { AlertCircle, ArrowLeft, Loader2, QrCode, X } from 'lucide-react';
 import type { TonWalletOption } from '@shared/blockchain';
+import { DUO_ACTIVATION_PRICE, getRewardTokenSymbol } from '@shared/domain';
 import type { PlatformConfig } from '@shared/types';
 
 interface ConnectWalletModalProps {
@@ -82,6 +83,7 @@ export function ConnectWalletModal({
   if (!open) return null;
 
   const brandName = platformConfig?.platformName || 'ROXEN';
+  const gramSymbol = getRewardTokenSymbol(platformConfig);
   const isBusy = busyWallet !== null;
 
   return (
@@ -254,13 +256,15 @@ export function ConnectWalletModal({
                 permanent once registered and cannot be reassigned.
               </p>
               <p>
-                3. DUO Program activation requires a real verified on-chain transfer of 20 XROCK on
-                the TON network. Referral XROCK rewards are routed directly to your connected TON
-                wallet with no manual withdrawal step.
+                3. DUO Program activation requires a real verified on-chain transfer of{' '}
+                {DUO_ACTIVATION_PRICE} {gramSymbol} on the TON network. Referral {gramSymbol} rewards
+                require an active DUO membership and are routed directly to your connected TON wallet
+                with no manual withdrawal step.
               </p>
               <p>
-                4. NFT Mining accrues ROXEN coin. ROXEN mining rates, airdrop campaigns, and 30-day
-                XROCK pool distributions carry no guaranteed fixed exchange rate or monetary value.
+                4. NFT Mining accrues ROXEN coin. ROXEN mining rates, airdrop campaigns, and 30-day{' '}
+                {gramSymbol} pool distributions carry no guaranteed fixed exchange rate or monetary
+                value.
               </p>
             </div>
           </div>

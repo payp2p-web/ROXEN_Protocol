@@ -1,11 +1,13 @@
 import { ExternalLink, Gift, Lock, Pickaxe } from 'lucide-react';
 import {
   buildExplorerTxUrl,
+  DUO_ACTIVATION_PRICE,
   formatTimestamp,
   formatTokenAmount,
   formatTransactionType,
   getNftLevelTable,
   getNftProgressionSummary,
+  getRewardTokenSymbol,
   shortenHash,
 } from '@shared/domain';
 import {
@@ -45,7 +47,7 @@ export function MiningView({
   const isMiningActive = profile.duoStatus === DuoStatus.ACTIVE;
   const miningTokenName = platformConfig?.miningTokenName?.trim() || 'ROXEN Coin';
   const miningTokenSymbol = platformConfig?.miningTokenSymbol?.trim() || 'ROXEN';
-  const xrockSymbol = platformConfig?.xrockSymbol?.trim() || 'XROCK';
+  const gramSymbol = getRewardTokenSymbol(platformConfig);
 
   const currentDailyRate =
     isMiningActive && miningRates?.rates?.[String(progression.currentLevel)] !== undefined
@@ -121,7 +123,7 @@ export function MiningView({
             {formatTokenAmount(profile.miningTokenBalance)}
           </p>
           <p className="text-xs text-slate-400 truncate">
-            {miningTokenSymbol} Coin · Separate from {xrockSymbol}
+            {miningTokenSymbol} Coin · Separate from {gramSymbol}
           </p>
         </div>
 
@@ -133,7 +135,7 @@ export function MiningView({
           <p className="text-xs text-slate-400">
             {isMiningActive
               ? `${progression.directReferralsRemaining} more direct partner(s)`
-              : 'Requires 20 XROCK DUO activation'}
+              : `Requires ${DUO_ACTIVATION_PRICE} ${gramSymbol} DUO activation`}
           </p>
         </div>
       </section>
@@ -283,16 +285,16 @@ export function MiningView({
         )}
       </section>
 
-      {/* 30-Day XROCK Reward History */}
+      {/* 30-Day GRAM Reward History */}
       <section className="roxen-glass rounded-2xl p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
           <div>
             <h2 className="font-display text-lg font-semibold text-white">
-              30-Day {xrockSymbol} Reward History
+              30-Day {gramSymbol} Reward History
             </h2>
             <p className="text-xs text-slate-400">
               Proportional pool share: (Your eligible {miningTokenSymbol} ÷ Total eligible{' '}
-              {miningTokenSymbol}) × Available {xrockSymbol} distribution. No fixed exchange rate is
+              {miningTokenSymbol}) × Available {gramSymbol} distribution. No fixed exchange rate is
               guaranteed.
             </p>
           </div>
@@ -300,7 +302,7 @@ export function MiningView({
             <div className="text-left sm:text-right shrink-0">
               <p className="text-xs text-slate-400">Verified Pool Balance</p>
               <p className="font-mono tabular-nums text-sm font-semibold text-sky-300">
-                {formatTokenAmount(rewardPool.availablePoolBalance)} {xrockSymbol}
+                {formatTokenAmount(rewardPool.availablePoolBalance)} {gramSymbol}
               </p>
             </div>
           )}
@@ -308,7 +310,7 @@ export function MiningView({
 
         {rewardPayouts.length === 0 ? (
           <p className="py-8 text-center text-sm text-slate-400">
-            No 30-day {xrockSymbol} reward distributions recorded for your account yet.
+            No 30-day {gramSymbol} reward distributions recorded for your account yet.
           </p>
         ) : (
           <div className="overflow-x-auto">
@@ -317,7 +319,7 @@ export function MiningView({
                 <tr className="border-b border-cyan-400/15 text-xs text-slate-400">
                   <th className="py-2.5 pr-4 font-medium">Period</th>
                   <th className="py-2.5 pr-4 font-medium text-right">Eligible Mining</th>
-                  <th className="py-2.5 pr-4 font-medium text-right">Pool ({xrockSymbol})</th>
+                  <th className="py-2.5 pr-4 font-medium text-right">Pool ({gramSymbol})</th>
                   <th className="py-2.5 pr-4 font-medium text-right">Calculated Reward</th>
                   <th className="py-2.5 pr-4 font-medium">Status</th>
                   <th className="py-2.5 font-medium text-right">Tx Hash</th>
@@ -338,7 +340,7 @@ export function MiningView({
                         {formatTokenAmount(payout.availableXrockPool)}
                       </td>
                       <td className="py-3 pr-4 text-right font-mono tabular-nums text-emerald-300 font-medium whitespace-nowrap">
-                        {formatTokenAmount(payout.calculatedXrockReward, 6)} {xrockSymbol}
+                        {formatTokenAmount(payout.calculatedXrockReward, 6)} {gramSymbol}
                       </td>
                       <td className="py-3 pr-4 text-xs text-slate-200 whitespace-nowrap">
                         {payout.status}

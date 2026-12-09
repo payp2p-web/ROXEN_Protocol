@@ -1,6 +1,10 @@
 import { useState } from 'react';
 import { Save, ShieldPlus, Trash2, Upload } from 'lucide-react';
-import { DEFAULT_EMPTY_PLATFORM_CONFIG, DUO_ACTIVATION_PRICE } from '@shared/domain';
+import {
+  DEFAULT_EMPTY_PLATFORM_CONFIG,
+  DUO_ACTIVATION_PRICE,
+  getRewardTokenSymbol,
+} from '@shared/domain';
 import {
   grantAdminRole,
   revokeAdminRole,
@@ -30,6 +34,8 @@ export function AdminSettingsView({
   const [form, setForm] = useState({
     ...DEFAULT_EMPTY_PLATFORM_CONFIG,
     ...(platformConfig || {}),
+    xrockSymbol: getRewardTokenSymbol(platformConfig),
+    duoActivationPrice: DUO_ACTIVATION_PRICE,
   });
   const [saving, setSaving] = useState(false);
   const [uploadingLogo, setUploadingLogo] = useState(false);
@@ -63,7 +69,7 @@ export function AdminSettingsView({
           walletConnectProjectId: form.walletConnectProjectId || '',
           treasuryWalletAddress: form.treasuryWalletAddress || '',
           allowSharedWallets: Boolean(form.allowSharedWallets),
-          xrockSymbol: form.xrockSymbol || 'XROCK',
+          xrockSymbol: getRewardTokenSymbol(form as PlatformConfig),
           xrockContractAddress: form.xrockContractAddress || '',
           xrockDecimals:
             form.xrockDecimals === null || form.xrockDecimals === undefined
@@ -245,10 +251,10 @@ export function AdminSettingsView({
           </div>
         </section>
 
-        {/* Blockchain Network & XROCK */}
+        {/* Blockchain Network & GRAM */}
         <section className="roxen-glass rounded-2xl p-6 space-y-4">
           <h2 className="font-display text-lg font-semibold text-white">
-            TON Network (The Open Network) &amp; XROCK Jetton
+            TON Network (The Open Network) &amp; GRAM Jetton
           </h2>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             <div>
@@ -314,7 +320,7 @@ export function AdminSettingsView({
             </div>
             <div className="md:col-span-2">
               <label className="block text-xs text-slate-300 mb-1">
-                XROCK Jetton Master Contract Address (TON)
+                GRAM Jetton Master Contract Address (TON)
               </label>
               <input
                 type="text"
@@ -325,7 +331,7 @@ export function AdminSettingsView({
               />
             </div>
             <div>
-              <label className="block text-xs text-slate-300 mb-1">XROCK Decimals</label>
+              <label className="block text-xs text-slate-300 mb-1">GRAM Decimals</label>
               <input
                 type="number"
                 min="0"
@@ -343,7 +349,7 @@ export function AdminSettingsView({
             </div>
             <div className="md:col-span-2">
               <label className="block text-xs text-slate-300 mb-1">
-                Treasury Receiver TON Wallet Address (20 XROCK)
+                Treasury Receiver TON Wallet Address ({DUO_ACTIVATION_PRICE} GRAM)
               </label>
               <input
                 type="text"
@@ -355,7 +361,7 @@ export function AdminSettingsView({
             </div>
             <div>
               <label className="block text-xs text-slate-300 mb-1">
-                Referral XROCK Payout Mode
+                Referral GRAM Payout Mode
               </label>
               <div className="min-h-[42px] px-3.5 rounded-xl bg-[#050824] border border-cyan-400/25 flex items-center text-xs font-medium text-[#34F5B5]">
                 Auto direct-to-wallet · Manual withdrawals disabled
@@ -378,11 +384,11 @@ export function AdminSettingsView({
         <section className="roxen-glass rounded-2xl p-6 space-y-4">
           <div>
             <h2 className="font-display text-lg font-semibold text-white">
-              ROXEN Coin — NFT Mining Token (Separate from XROCK)
+              ROXEN Coin — NFT Mining Token (Separate from GRAM)
             </h2>
             <p className="text-xs text-slate-400">
-              Your own created ROXEN coin for NFT Mining. Referral rewards use XROCK sent directly
-              to connected wallets.
+              Your own created ROXEN coin for NFT Mining. Referral rewards use GRAM sent directly
+              to connected wallets (active DUO required).
             </p>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
