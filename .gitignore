@@ -1,0 +1,12 @@
+node_modules/
+build/
+dist/
+dist-user/
+dist-admin/
+firebase-functions/lib/
+firebase-functions/node_modules/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example

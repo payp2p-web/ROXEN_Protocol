@@ -1,0 +1,249 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Outfit", system-ui, -apple-system, sans-serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-midnight: #04061e;
+  --color-navy-deep: #070b2e;
+  --color-surface: #0b113d;
+  --color-surface-elevated: #111952;
+  --color-neon-blue: #009dff;
+  --color-neon-cyan: #00f0ff;
+  --color-neon-purple: #8b2cff;
+  --color-neon-magenta: #e92cff;
+  --color-crown-gold: #ffd43b;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: #04061e;
+    color: #f4f6ff;
+    color-scheme: dark;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100dvh;
+    background-color: #04061e;
+    background-image:
+      radial-gradient(ellipse 72% 42% at 50% -10%, rgba(0, 212, 255, 0.28), transparent 62%),
+      radial-gradient(ellipse 60% 38% at 10% 18%, rgba(233, 44, 255, 0.22), transparent 60%),
+      radial-gradient(ellipse 58% 42% at 92% 28%, rgba(0, 140, 255, 0.24), transparent 62%),
+      radial-gradient(ellipse 70% 45% at 50% 108%, rgba(139, 44, 255, 0.24), transparent 64%),
+      linear-gradient(180deg, #060929 0%, #04061e 50%, #030517 100%);
+    background-attachment: fixed;
+    letter-spacing: 0.008em;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Luminous Midnight Navy Glass Card with Magenta -> Purple -> Cyan Glowing Border */
+.roxen-glass {
+  background:
+    linear-gradient(145deg, rgba(16, 22, 68, 0.88) 0%, rgba(8, 12, 44, 0.92) 55%, rgba(12, 18, 58, 0.88) 100%)
+      padding-box,
+    linear-gradient(128deg, rgba(242, 48, 255, 0.85) 0%, rgba(139, 44, 255, 0.72) 38%, rgba(0, 184, 255, 0.82) 76%, rgba(0, 245, 255, 0.92) 100%)
+      border-box;
+  border: 1.5px solid transparent;
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow:
+    0 12px 36px -14px rgba(0, 0, 0, 0.75),
+    0 0 26px -10px rgba(233, 44, 255, 0.34),
+    0 0 28px -10px rgba(0, 225, 255, 0.30),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+
+/* Hero / Balance Card with intense top-left magenta & right cyan glow */
+.roxen-hero-card {
+  background:
+    radial-gradient(ellipse 60% 90% at 92% 52%, rgba(0, 212, 255, 0.32), transparent 65%),
+    radial-gradient(ellipse 55% 85% at 8% 30%, rgba(233, 44, 255, 0.30), transparent 65%),
+    linear-gradient(135deg, rgba(18, 16, 72, 0.94) 0%, rgba(7, 13, 52, 0.96) 55%, rgba(6, 26, 78, 0.94) 100%)
+      padding-box,
+    linear-gradient(115deg, #ff3bff 0%, #9b3bff 32%, #00bfff 72%, #00f5ff 100%)
+      border-box;
+  border: 1.75px solid transparent;
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  box-shadow:
+    0 16px 44px -14px rgba(0, 0, 0, 0.82),
+    0 0 34px -8px rgba(0, 232, 255, 0.48),
+    0 0 34px -10px rgba(233, 44, 255, 0.44),
+    inset 0 1px 0 rgba(255, 255, 255, 0.34);
+}
+
+/* Inner luminous sub-panels for Duo / NFT Mining / Referral stats */
+.roxen-subcard-cyan {
+  background:
+    radial-gradient(circle at 18% 85%, rgba(0, 184, 255, 0.20), transparent 58%),
+    linear-gradient(160deg, rgba(11, 20, 68, 0.90) 0%, rgba(7, 12, 46, 0.94) 100%) padding-box,
+    linear-gradient(145deg, rgba(0, 240, 255, 0.78) 0%, rgba(124, 58, 237, 0.65) 60%, rgba(233, 44, 255, 0.72) 100%)
+      border-box;
+  border: 1.25px solid transparent;
+  box-shadow:
+    0 0 22px -10px rgba(0, 224, 255, 0.42),
+    inset 0 1px 0 rgba(190, 244, 255, 0.18);
+}
+
+.roxen-subcard-magenta {
+  background:
+    radial-gradient(circle at 80% 80%, rgba(233, 44, 255, 0.22), transparent 58%),
+    radial-gradient(circle at 20% 25%, rgba(0, 162, 255, 0.18), transparent 55%),
+    linear-gradient(160deg, rgba(22, 13, 72, 0.90) 0%, rgba(8, 12, 46, 0.94) 100%) padding-box,
+    linear-gradient(145deg, rgba(242, 48, 255, 0.85) 0%, rgba(139, 44, 255, 0.75) 55%, rgba(0, 229, 255, 0.80) 100%)
+      border-box;
+  border: 1.25px solid transparent;
+  box-shadow:
+    0 0 22px -10px rgba(233, 44, 255, 0.45),
+    inset 0 1px 0 rgba(255, 205, 255, 0.20);
+}
+
+/* Sticky Top Bar & Mobile Bottom Dock */
+.roxen-glass-bar {
+  background: rgba(5, 8, 34, 0.88);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border-color: rgba(0, 212, 255, 0.22);
+  box-shadow: 0 4px 28px -10px rgba(0, 184, 255, 0.25);
+}
+
+.roxen-nav-dock {
+  background:
+    linear-gradient(90deg, rgba(114, 26, 184, 0.45) 0%, rgba(16, 22, 72, 0.92) 45%, rgba(11, 24, 78, 0.92) 100%)
+      padding-box,
+    linear-gradient(95deg, #f230ff 0%, #8b2cff 42%, #00b8ff 78%, #00f5ff 100%) border-box;
+  border: 1.5px solid transparent;
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  box-shadow:
+    0 12px 38px -8px rgba(0, 0, 0, 0.85),
+    0 0 28px -8px rgba(233, 44, 255, 0.48),
+    0 0 26px -10px rgba(0, 232, 255, 0.42),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+
+/* Glowing Avatar Ring */
+.roxen-avatar-ring {
+  padding: 2.5px;
+  border-radius: 9999px;
+  background: linear-gradient(135deg, #ff3bff 0%, #9b3bff 48%, #00e5ff 100%);
+  box-shadow:
+    0 0 18px rgba(233, 44, 255, 0.65),
+    0 0 28px -4px rgba(0, 229, 255, 0.5);
+}
+
+/* Golden Yellow Crown Ring — strictly reserved for crown & membership highlights */
+.roxen-crown-ring {
+  background: radial-gradient(circle at 35% 30%, rgba(255, 224, 102, 0.35), rgba(245, 158, 11, 0.14) 60%, rgba(120, 53, 15, 0.35) 100%);
+  border: 2px solid #ffd43b;
+  box-shadow:
+    0 0 24px rgba(255, 212, 59, 0.58),
+    0 0 46px -6px rgba(245, 158, 11, 0.45),
+    inset 0 0 14px rgba(255, 230, 128, 0.38);
+}
+
+/* Primary Magenta -> Purple -> Electric Blue Button */
+.roxen-primary-btn {
+  background:
+    linear-gradient(110deg, #b829ff 0%, #6d28d9 48%, #00a8ff 100%) padding-box,
+    linear-gradient(110deg, #ff8aff 0%, #a78bfa 50%, #7ceeff 100%) border-box;
+  border: 1.25px solid transparent;
+  box-shadow:
+    0 8px 24px -6px rgba(184, 41, 255, 0.62),
+    0 0 20px -6px rgba(0, 212, 255, 0.52),
+    inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1), filter 160ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 160ms ease;
+}
+
+.roxen-primary-btn:hover:not(:disabled) {
+  filter: brightness(1.12);
+  box-shadow:
+    0 10px 28px -6px rgba(233, 44, 255, 0.72),
+    0 0 26px -4px rgba(0, 240, 255, 0.64),
+    inset 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+
+.roxen-primary-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+/* Electric Neon Blue / Cyan Action Button (e.g. Activate, Connect Wallet) */
+.roxen-btn-cyan {
+  background:
+    linear-gradient(105deg, #005eff 0%, #009dff 55%, #00e5ff 100%) padding-box,
+    linear-gradient(105deg, #7dd3fc 0%, #e0f9ff 100%) border-box;
+  border: 1.25px solid transparent;
+  box-shadow:
+    0 6px 24px -4px rgba(0, 180, 255, 0.68),
+    0 0 18px -4px rgba(0, 240, 255, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.42);
+  transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1), filter 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.roxen-btn-cyan:hover:not(:disabled) {
+  filter: brightness(1.1);
+}
+
+.roxen-btn-cyan:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+/* Vibrant Magenta / Purple Action Button (e.g. Copy, Start Mining) */
+.roxen-btn-magenta {
+  background:
+    linear-gradient(105deg, #d91aff 0%, #8b2cff 58%, #5b21b6 100%) padding-box,
+    linear-gradient(105deg, #ffb3ff 0%, #c4b5fd 100%) border-box;
+  border: 1.25px solid transparent;
+  box-shadow:
+    0 6px 24px -4px rgba(217, 26, 255, 0.65),
+    0 0 18px -4px rgba(139, 44, 255, 0.52),
+    inset 0 1px 0 rgba(255, 255, 255, 0.40);
+  transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1), filter 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.roxen-btn-magenta:hover:not(:disabled) {
+  filter: brightness(1.1);
+}
+
+.roxen-btn-magenta:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+/* Level Pill Badge with Neon Purple-Magenta Border */
+.roxen-level-badge {
+  background:
+    linear-gradient(95deg, rgba(114, 20, 198, 0.85) 0%, rgba(158, 32, 224, 0.72) 100%) padding-box,
+    linear-gradient(95deg, #ff5cff 0%, #a855f7 55%, #38bdf8 100%) border-box;
+  border: 1.25px solid transparent;
+  box-shadow: 0 0 18px -4px rgba(217, 26, 255, 0.65);
+}
+
+/* Soft Neon Divider */
+.roxen-divider {
+  border-color: rgba(125, 211, 252, 0.16);
+}
+
+.pb-safe {
+  padding-bottom: max(0.35rem, env(safe-area-inset-bottom));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
