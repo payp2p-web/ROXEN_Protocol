@@ -283,9 +283,6 @@ export function HomeView({
     try {
       const txHash = await sendDuoActivationTransaction(profile.walletAddress, platformConfig);
       await submitPendingDuoActivation({
-        uid: profile.uid,
-        userId: profile.userId,
-        walletAddress: profile.walletAddress,
         txHash,
         notes: 'Submitted from connected wallet. Awaiting on-chain receipt verification.',
       });
@@ -318,9 +315,6 @@ export function HomeView({
     setActivating(true);
     try {
       await submitPendingDuoActivation({
-        uid: profile.uid,
-        userId: profile.userId,
-        walletAddress: profile.walletAddress || '',
         txHash: cleaned,
         notes: 'Manual transaction hash submitted for Admin on-chain verification.',
       });

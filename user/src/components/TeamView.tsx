@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { ArrowLeft, Check, ChevronRight, Copy, Users } from 'lucide-react';
 import { UserAvatar } from '@shared/components/RoxenMark';
-import { buildReferralUrl } from '@shared/domain';
+import { buildReferralUrl, collectDownstreamDescendants } from '@shared/domain';
 import type { UserProfile } from '@shared/types';
 
 interface TeamViewProps {
@@ -26,24 +26,10 @@ export function TeamView({ profile, downstreamMembers, loading }: TeamViewProps)
     return map;
   }, [profile, downstreamMembers]);
 
-  // Direct Partners of the currently inspected member (Network Level 1 relative to activeRoot)
-  const directPartners = useMemo(() => {
-    return downstreamMembers
-      .filter((m) => m.referredByUid === activeRoot.uid)
-      .sort((a, b) => a.userId - b.userId);
-  }, [downstreamMembers, activeRoot.uid]);
-
-  // Indirect downstream Team Members (Network Level 2+ relative to activeRoot)
-  const myTeam = useMemo(() => {
-    return downstreamMembers
-      .filter(
-        (m) =>
-          m.uid !== activeRoot.uid &&
-          m.referredByUid !== activeRoot.uid &&
-          m.uplineChain.includes(activeRoot.uid),
-      )
-      .sort((a, b) => a.networkDepth - b.networkDepth || a.userId - b.userId);
-  }, [downstreamMembers, activeRoot.uid]);
+  const { direct: directPartners, indirect: myTeam } = useMemo(
+    () => collectDownstreamDescendants(activeRoot.uid, downstreamMembers),
+    [activeRoot.uid, downstreamMembers],
+  );
 
   const totalDirectCount =
     drillStack.length === 0 ? profile.directPartnersCount : directPartners.length;

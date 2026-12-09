@@ -1,14 +1,3 @@
-import type { Timestamp } from 'firebase/firestore';
-
-export enum OperationType {
-  CREATE = 'create',
-  UPDATE = 'update',
-  DELETE = 'delete',
-  LIST = 'list',
-  GET = 'get',
-  WRITE = 'write',
-}
-
 export enum DuoStatus {
   INACTIVE = 'INACTIVE',
   PENDING = 'PENDING',
@@ -69,7 +58,6 @@ export enum PayoutStatus {
   REJECTED = 'REJECTED',
 }
 
-// Synced verbatim with firebase-blueprint.json & firestore.rules
 export const VALIDATION_LIMITS = {
   ID_PATTERN: /^[a-zA-Z0-9_-]+$/,
   ID_MAX: 128,
@@ -84,19 +72,30 @@ export const VALIDATION_LIMITS = {
   CAMPAIGN_NOTES_MAX: 400,
   PERIOD_LABEL_MAX: 80,
   AUDIT_SUMMARY_MAX: 400,
-  UPLINE_CHAIN_MAX: 10,
   MAX_IMAGE_BYTES: 2 * 1024 * 1024,
   ALLOWED_IMAGE_TYPES: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'] as const,
 } as const;
 
 export const BOOTSTRAPPED_OWNER_EMAIL = 'sameerad2322@gmail.com';
 
+export type IsoTimestamp = string | null;
+
+export interface TonProofPayload {
+  timestamp: number;
+  domain: {
+    lengthBytes: number;
+    value: string;
+  };
+  signature: string;
+  payload: string;
+}
+
 export interface AdminRecord {
   uid: string;
   email: string;
   role: AdminRole;
   grantedByUid: string;
-  createdAt: Timestamp | null;
+  createdAt: IsoTimestamp;
 }
 
 export interface UserProfile {
@@ -109,11 +108,12 @@ export interface UserProfile {
   referredByUserId: number;
   secondUplineUid: string;
   secondUplineUserId: number;
-  uplineChain: string[];
   networkDepth: number;
   walletAddress: string;
+  walletVerifiedAt?: IsoTimestamp;
+  email?: string;
   duoStatus: DuoStatus;
-  duoActivatedAt?: Timestamp | null;
+  duoActivatedAt?: IsoTimestamp;
   nftLevel: number;
   directPartnersCount: number;
   totalTeamCount: number;
@@ -122,19 +122,9 @@ export interface UserProfile {
   airdropEligibleBalance: number;
   airdropClaimedBalance: number;
   accountStatus: AccountStatus;
-  lastMiningAccrualAt?: Timestamp | null;
-  createdAt: Timestamp | null;
-  updatedAt: Timestamp | null;
-}
-
-export interface UserPrivate {
-  uid: string;
-  email: string;
-  walletSignatureMessage?: string;
-  walletSignature?: string;
-  walletVerifiedAt?: Timestamp | null;
-  createdAt: Timestamp | null;
-  updatedAt: Timestamp | null;
+  lastMiningAccrualAt?: IsoTimestamp;
+  createdAt: IsoTimestamp;
+  updatedAt: IsoTimestamp;
 }
 
 export interface ReferralCodeDoc {
@@ -142,10 +132,21 @@ export interface ReferralCodeDoc {
   userId: number;
   displayName: string;
   networkDepth: number;
-  referredByUid: string;
-  referredByUserId: number;
-  uplineChain: string[];
-  createdAt: Timestamp | null;
+}
+
+export interface DuoRecord {
+  id: string;
+  userUuid: string;
+  numericUserId: number;
+  walletAddress: string;
+  amount: number;
+  tokenSymbol: string;
+  status: 'PENDING' | 'VERIFIED' | 'REJECTED';
+  txHash: string;
+  verifiedOnChain: boolean;
+  notes: string;
+  createdAt: IsoTimestamp;
+  updatedAt: IsoTimestamp;
 }
 
 export interface TransactionRecord {
@@ -160,8 +161,8 @@ export interface TransactionRecord {
   walletAddress?: string;
   relatedUserId?: number | null;
   notes: string;
-  createdAt: Timestamp | null;
-  updatedAt: Timestamp | null;
+  createdAt: IsoTimestamp;
+  updatedAt: IsoTimestamp;
 }
 
 export interface PlatformConfig {
@@ -188,13 +189,13 @@ export interface PlatformConfig {
   miningTokenNetwork?: string;
   withdrawalMinXrock?: number | null;
   withdrawalMinMiningToken?: number | null;
-  updatedAt: Timestamp | null;
+  updatedAt: IsoTimestamp;
   updatedByUid: string;
 }
 
 export interface MiningRatesConfig {
   rates: Record<string, number>;
-  updatedAt: Timestamp | null;
+  updatedAt: IsoTimestamp;
   updatedByUid: string;
 }
 
@@ -204,7 +205,7 @@ export interface RewardPoolConfig {
   unallocatedUplineBalance: number;
   totalXrockDistributed: number;
   totalPendingPayouts: number;
-  updatedAt: Timestamp | null;
+  updatedAt: IsoTimestamp;
 }
 
 export interface AirdropCampaign {
@@ -218,8 +219,8 @@ export interface AirdropCampaign {
   endDate: string;
   status: CampaignStatus;
   notes: string;
-  createdAt: Timestamp | null;
-  updatedAt: Timestamp | null;
+  createdAt: IsoTimestamp;
+  updatedAt: IsoTimestamp;
 }
 
 export interface RewardPeriod {
@@ -232,8 +233,8 @@ export interface RewardPeriod {
   participatingUsersCount: number;
   status: RewardPeriodStatus;
   approvedByUid?: string | null;
-  createdAt: Timestamp | null;
-  updatedAt: Timestamp | null;
+  createdAt: IsoTimestamp;
+  updatedAt: IsoTimestamp;
 }
 
 export interface RewardPayout {
@@ -249,8 +250,8 @@ export interface RewardPayout {
   calculatedXrockReward: number;
   status: PayoutStatus;
   txHash: string;
-  createdAt: Timestamp | null;
-  updatedAt: Timestamp | null;
+  createdAt: IsoTimestamp;
+  updatedAt: IsoTimestamp;
 }
 
 export interface AuditLogRecord {
@@ -261,22 +262,5 @@ export interface AuditLogRecord {
   targetType: string;
   targetId: string;
   summary: string;
-  createdAt: Timestamp | null;
-}
-
-export interface FirestoreErrorInfo {
-  error: string;
-  operationType: OperationType;
-  path: string | null;
-  authInfo: {
-    userId?: string | null;
-    email?: string | null;
-    emailVerified?: boolean | null;
-    isAnonymous?: boolean | null;
-    tenantId?: string | null;
-    providerInfo?: {
-      providerId?: string | null;
-      email?: string | null;
-    }[];
-  };
+  createdAt: IsoTimestamp;
 }

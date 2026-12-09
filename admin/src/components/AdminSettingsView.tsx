@@ -94,7 +94,6 @@ export function AdminSettingsView({
               ? null
               : Number(form.withdrawalMinMiningToken),
         },
-        actor,
         'Updated platform branding, Telegram URL, blockchain network, and token contracts.',
       );
       setFeedback({ type: 'success', text: 'Platform configuration saved and audited.' });
@@ -117,7 +116,7 @@ export function AdminSettingsView({
     try {
       const url = await uploadPlatformLogo(file);
       setForm((prev) => ({ ...prev, logoUrl: url }));
-      setFeedback({ type: 'success', text: 'Logo uploaded. Click Save Configuration to publish.' });
+      setFeedback({ type: 'success', text: 'Logo uploaded to Supabase Storage. Click Save Configuration to publish.' });
     } catch (err) {
       setFeedback({
         type: 'error',
@@ -131,14 +130,13 @@ export function AdminSettingsView({
   const handleGrantAdmin = async (e: React.FormEvent) => {
     e.preventDefault();
     setFeedback(null);
-    if (!newAdminUid.trim() || !newAdminEmail.trim()) return;
+    if (!newAdminEmail.trim()) return;
     setRoleBusy(true);
     try {
       await grantAdminRole({
         uid: newAdminUid.trim(),
         email: newAdminEmail.trim(),
         role: newAdminRole,
-        actor,
       });
       setNewAdminUid('');
       setNewAdminEmail('');
@@ -158,7 +156,7 @@ export function AdminSettingsView({
     setFeedback(null);
     setRoleBusy(true);
     try {
-      await revokeAdminRole(rec.uid, rec.email, actor);
+      await revokeAdminRole(rec.uid, rec.email);
       setFeedback({ type: 'success', text: `Revoked Admin access for ${rec.email}.` });
       await onRefresh();
     } catch (err) {
@@ -482,18 +480,17 @@ export function AdminSettingsView({
           <h2 className="font-display text-lg font-semibold text-white">Authorized Admin Roles</h2>
           <p className="text-xs text-slate-400">
             Owner account <span className="font-mono text-slate-200">{BOOTSTRAPPED_OWNER_EMAIL}</span>{' '}
-            is permanently authorized. Additional admins are stored in{' '}
-            <span className="font-mono">/admins/&#123;uid&#125;</span> and enforced by Firestore rules.
+            and User ID 1 are permanently authorized. Additional admins are stored in{' '}
+            <span className="font-mono">admin_roles</span> and enforced by Supabase Row Level Security.
           </p>
         </div>
 
         <form onSubmit={(e) => void handleGrantAdmin(e)} className="grid grid-cols-1 md:grid-cols-12 gap-3">
           <input
             type="text"
-            required
             value={newAdminUid}
             onChange={(e) => setNewAdminUid(e.target.value)}
-            placeholder="Firebase Auth UID"
+            placeholder="Supabase User UUID (optional if signed in)"
             className={`${inputClass} md:col-span-4 font-mono`}
           />
           <input

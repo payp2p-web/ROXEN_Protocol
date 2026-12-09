@@ -101,7 +101,7 @@ export function AdminOverview({
           Operations Overview
         </h1>
         <p className="text-sm text-slate-400">
-          Live metrics synchronized from the shared ROXEN Firestore database.
+          Live metrics synchronized from the shared ROXEN Supabase PostgreSQL database.
         </p>
       </div>
 

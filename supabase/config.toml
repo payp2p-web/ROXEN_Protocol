@@ -1,0 +1,33 @@
+project_id = "roxen-platform"
+
+[api]
+enabled = true
+port = 54321
+schemas = ["public", "storage"]
+extra_search_path = ["public", "extensions"]
+max_rows = 1000
+
+[auth]
+enabled = true
+enable_signup = true
+
+[functions.wallet-nonce]
+verify_jwt = false
+
+[functions.wallet-auth]
+verify_jwt = false
+
+[functions.bind-wallet]
+verify_jwt = true
+
+[functions.submit-duo-activation]
+verify_jwt = true
+
+[functions.verify-duo-payment]
+verify_jwt = true
+
+[functions.admin-actions]
+verify_jwt = true
+
+[functions.submit-task]
+verify_jwt = true

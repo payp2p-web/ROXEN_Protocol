@@ -1,10 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Check, ExternalLink, SearchCheck, Send, X } from 'lucide-react';
-import {
-  sendXrockDirectPayout,
-  verifyTonTransferReceipt,
-  type OnChainVerificationResult,
-} from '@shared/blockchain';
+import { sendXrockDirectPayout } from '@shared/blockchain';
 import {
   buildExplorerTxUrl,
   DUO_ACTIVATION_PRICE,
@@ -13,14 +9,18 @@ import {
   formatTransactionType,
   getRewardTokenSymbol,
   GRAM_ACTIVATION_SPLIT,
+  shortenAddress,
   shortenHash,
 } from '@shared/domain';
 import {
   approveDuoActivationTransaction,
   recordCommissionPayoutHash,
   rejectDuoActivationTransaction,
+  type ServerOnChainVerificationResult,
+  verifyDuoPaymentRpcOnServer,
 } from '@shared/services/adminService';
 import {
+  type DuoRecord,
   type PlatformConfig,
   type TransactionRecord,
   TransactionStatus,
@@ -29,22 +29,22 @@ import {
 
 interface AdminLedgerViewProps {
   transactions: TransactionRecord[];
+  duos: DuoRecord[];
   platformConfig: PlatformConfig | null;
-  actor: { uid: string; email: string };
   onRefresh: () => Promise<void>;
 }
 
-type LedgerTab = 'PENDING_DUO' | 'AUTO_PAYOUTS' | 'ALL';
+type LedgerTab = 'PENDING_DUO' | 'DUOS' | 'AUTO_PAYOUTS' | 'ALL';
 
 export function AdminLedgerView({
   transactions,
+  duos,
   platformConfig,
-  actor,
   onRefresh,
 }: AdminLedgerViewProps) {
   const [tab, setTab] = useState<LedgerTab>('PENDING_DUO');
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [rpcResults, setRpcResults] = useState<Record<string, OnChainVerificationResult>>({});
+  const [rpcResults, setRpcResults] = useState<Record<string, ServerOnChainVerificationResult>>({});
   const [payoutHashByTx, setPayoutHashByTx] = useState<Record<string, string>>({});
   const [feedback, setFeedback] = useState<{ type: 'error' | 'success'; text: string } | null>(
     null,
@@ -72,10 +72,16 @@ export function AdminLedgerView({
   );
 
   const handleVerifyRpc = async (tx: TransactionRecord) => {
+    setFeedback(null);
     setBusyId(tx.txId);
     try {
-      const res = await verifyTonTransferReceipt(tx.txHash, platformConfig, tx.amount);
+      const res = await verifyDuoPaymentRpcOnServer(tx.txId);
       setRpcResults((prev) => ({ ...prev, [tx.txId]: res }));
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Server RPC verification failed.',
+      });
     } finally {
       setBusyId(null);
     }
@@ -88,11 +94,12 @@ export function AdminLedgerView({
       const rpc = rpcResults[tx.txId];
       const note = rpc?.verified
         ? rpc.message
-        : 'Manually verified and approved by authorized Admin.';
-      await approveDuoActivationTransaction(tx, actor, note);
+        : 'Server-verified on-chain and approved by authorized Admin.';
+      const verifiedRes = await approveDuoActivationTransaction(tx, note);
+      setRpcResults((prev) => ({ ...prev, [tx.txId]: verifiedRes }));
       setFeedback({
         type: 'success',
-        text: `Approved ${DUO_ACTIVATION_PRICE} ${gramSymbol} DUO activation for User ID ${tx.userId}. ${GRAM_ACTIVATION_SPLIT.directReferrer}/${GRAM_ACTIVATION_SPLIT.secondLevelUpline}/${GRAM_ACTIVATION_SPLIT.adminRewardPool} allocation & NFT Level unlock recorded.`,
+        text: `Server-verified & approved ${DUO_ACTIVATION_PRICE} ${gramSymbol} DUO activation for User ID ${tx.userId}. ${GRAM_ACTIVATION_SPLIT.directReferrer}/${GRAM_ACTIVATION_SPLIT.secondLevelUpline}/${GRAM_ACTIVATION_SPLIT.adminRewardPool} allocation & NFT Level unlock recorded.`,
       });
       await onRefresh();
     } catch (err) {
@@ -111,7 +118,6 @@ export function AdminLedgerView({
     try {
       await rejectDuoActivationTransaction(
         tx,
-        actor,
         `On-chain ${DUO_ACTIVATION_PRICE} ${gramSymbol} transfer could not be verified.`,
       );
       setFeedback({
@@ -141,7 +147,7 @@ export function AdminLedgerView({
     setBusyId(tx.txId);
     try {
       const hash = await sendXrockDirectPayout(tx.walletAddress, tx.amount, platformConfig);
-      await recordCommissionPayoutHash(tx, hash, actor);
+      await recordCommissionPayoutHash(tx, hash);
       setFeedback({
         type: 'success',
         text: `Sent ${formatTokenAmount(tx.amount)} ${tx.tokenSymbol} directly to ${tx.walletAddress} (tx: ${shortenHash(hash)}).`,
@@ -169,7 +175,7 @@ export function AdminLedgerView({
     }
     setBusyId(tx.txId);
     try {
-      await recordCommissionPayoutHash(tx, hash, actor);
+      await recordCommissionPayoutHash(tx, hash);
       setPayoutHashByTx((prev) => ({ ...prev, [tx.txId]: '' }));
       setFeedback({
         type: 'success',
@@ -191,12 +197,11 @@ export function AdminLedgerView({
       <div className="flex flex-col md:flex-row md:items-end md:justify-between gap-4">
         <div className="space-y-1">
           <h1 className="font-display text-2xl sm:text-3xl font-bold text-white">
-            Transactions &amp; Auto Payouts
+            Transactions &amp; DUO Verification
           </h1>
           <p className="text-sm text-slate-400">
-            Verify on-chain {DUO_ACTIVATION_PRICE} {gramSymbol} DUO activations, track
-            direct-to-wallet {gramSymbol} referral payouts, and inspect the ledger. Manual user
-            withdrawals are disabled.
+            Verify on-chain {DUO_ACTIVATION_PRICE} {gramSymbol} DUO activations server-side,
+            manage DUO records, and track direct-to-wallet {gramSymbol} referral payouts.
           </p>
         </div>
 
@@ -204,6 +209,7 @@ export function AdminLedgerView({
           {(
             [
               ['PENDING_DUO', `Pending DUO (${pendingDuo.length})`],
+              ['DUOS', `DUO Registry (${duos.length})`],
               ['AUTO_PAYOUTS', `${gramSymbol} Payouts (${referralPayouts.length})`],
               ['ALL', `Full Ledger (${transactions.length})`],
             ] as const
@@ -320,6 +326,84 @@ export function AdminLedgerView({
                 </div>
               );
             })
+          )}
+        </div>
+      )}
+
+      {tab === 'DUOS' && (
+        <div className="roxen-glass rounded-2xl overflow-hidden">
+          {duos.length === 0 ? (
+            <p className="py-12 text-center text-sm text-slate-400">
+              No DUO activation records found.
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm text-left">
+                <thead>
+                  <tr className="border-b border-cyan-400/15 text-xs text-slate-400">
+                    <th className="py-3 px-4 font-medium">User ID</th>
+                    <th className="py-3 px-4 font-medium">Wallet</th>
+                    <th className="py-3 px-4 font-medium text-right">Amount</th>
+                    <th className="py-3 px-4 font-medium">Status</th>
+                    <th className="py-3 px-4 font-medium">On-Chain</th>
+                    <th className="py-3 px-4 font-medium">Tx Hash</th>
+                    <th className="py-3 px-4 font-medium text-right">Updated</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-cyan-400/10">
+                  {duos.map((d) => {
+                    const link = buildExplorerTxUrl(platformConfig?.explorerUrl, d.txHash);
+                    return (
+                      <tr key={d.id} className="hover:bg-cyan-400/5">
+                        <td className="py-2.5 px-4 font-mono text-xs text-violet-200 whitespace-nowrap">
+                          #{d.numericUserId}
+                        </td>
+                        <td className="py-2.5 px-4 font-mono text-xs text-slate-300 whitespace-nowrap">
+                          {shortenAddress(d.walletAddress)}
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-mono tabular-nums text-white whitespace-nowrap">
+                          {formatTokenAmount(d.amount)} {d.tokenSymbol}
+                        </td>
+                        <td className="py-2.5 px-4 text-xs whitespace-nowrap">
+                          <span
+                            className={
+                              d.status === 'VERIFIED'
+                                ? 'text-emerald-300'
+                                : d.status === 'PENDING'
+                                  ? 'text-cyan-300'
+                                  : 'text-rose-300'
+                            }
+                          >
+                            {d.status}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-4 text-xs text-slate-300 whitespace-nowrap">
+                          {d.verifiedOnChain ? 'Server Confirmed' : 'Unverified'}
+                        </td>
+                        <td className="py-2.5 px-4 font-mono text-xs text-slate-400 whitespace-nowrap">
+                          {link ? (
+                            <a
+                              href={link}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 text-sky-300 hover:underline"
+                            >
+                              {shortenHash(d.txHash)}
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                          ) : (
+                            shortenHash(d.txHash)
+                          )}
+                        </td>
+                        <td className="py-2.5 px-4 text-right text-xs text-slate-400 whitespace-nowrap">
+                          {formatTimestamp(d.updatedAt)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           )}
         </div>
       )}

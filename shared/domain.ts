@@ -1,8 +1,8 @@
-import type { Timestamp } from 'firebase/firestore';
 import {
   DuoStatus,
   type PlatformConfig,
   TransactionType,
+  type UserProfile,
   VALIDATION_LIMITS,
 } from './types';
 
@@ -30,7 +30,7 @@ export const DEFAULT_EMPTY_PLATFORM_CONFIG: Omit<PlatformConfig, 'updatedAt' | '
   chainId: '',
   rpcUrl: '',
   explorerUrl: '',
-  walletConnector: '',
+  walletConnector: 'TON Connect 2.0',
   walletConnectProjectId: '',
   treasuryWalletAddress: '',
   allowSharedWallets: false,
@@ -38,8 +38,8 @@ export const DEFAULT_EMPTY_PLATFORM_CONFIG: Omit<PlatformConfig, 'updatedAt' | '
   xrockContractAddress: '',
   xrockDecimals: null,
   duoActivationPrice: DUO_ACTIVATION_PRICE,
-  miningTokenName: '',
-  miningTokenSymbol: '',
+  miningTokenName: 'ROXEN Coin',
+  miningTokenSymbol: 'ROXEN',
   miningTokenContractAddress: '',
   miningTokenDecimals: null,
   miningTokenSupply: '',
@@ -88,7 +88,6 @@ export function getNftLevelTable(maxLevel = 10): NftLevelRequirement[] {
 export function computeUnlockedNftLevel(duoStatus: DuoStatus, directPartnersCount: number): number {
   if (duoStatus !== DuoStatus.ACTIVE) return 0;
   const safeCount = Math.max(0, Math.floor(directPartnersCount));
-  // Solve L^2 - 1 <= safeCount => L = floor(sqrt(safeCount + 1))
   return Math.max(1, Math.floor(Math.sqrt(safeCount + 1)));
 }
 
@@ -125,10 +124,6 @@ export function getNftProgressionSummary(duoStatus: DuoStatus, directPartnersCou
   };
 }
 
-/**
- * Proportional 30-day XROCK reward calculation:
- * (User's eligible Mining Tokens / Total eligible Mining Tokens) * Available Distribution Amount
- */
 export function calculateProportionalXrockReward(
   userEligibleMiningTokens: number,
   totalEligibleMiningTokens: number,
@@ -143,6 +138,41 @@ export function calculateProportionalXrockReward(
   }
   const raw = (userEligibleMiningTokens / totalEligibleMiningTokens) * availableDistributionAmount;
   return Math.floor(raw * 1_000_000) / 1_000_000;
+}
+
+/**
+ * Traverses downstream team adjacency from any root user UUID across arbitrary depth.
+ */
+export function collectDownstreamDescendants(
+  rootUid: string,
+  members: UserProfile[],
+): { direct: UserProfile[]; indirect: UserProfile[] } {
+  const childrenByParent = new Map<string, UserProfile[]>();
+  for (const member of members) {
+    if (!member.referredByUid) continue;
+    const list = childrenByParent.get(member.referredByUid) || [];
+    list.push(member);
+    childrenByParent.set(member.referredByUid, list);
+  }
+
+  const direct = [...(childrenByParent.get(rootUid) || [])].sort((a, b) => a.userId - b.userId);
+  const indirect: UserProfile[] = [];
+  const visited = new Set<string>([rootUid, ...direct.map((d) => d.uid)]);
+  const queue = [...direct];
+
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    const children = childrenByParent.get(current.uid) || [];
+    for (const child of children) {
+      if (visited.has(child.uid)) continue;
+      visited.add(child.uid);
+      indirect.push(child);
+      queue.push(child);
+    }
+  }
+
+  indirect.sort((a, b) => a.networkDepth - b.networkDepth || a.userId - b.userId);
+  return { direct, indirect };
 }
 
 export function getMissingBlockchainConfig(config: PlatformConfig | null): string[] {
@@ -180,15 +210,17 @@ export function shortenHash(hash?: string | null): string {
   return `${trimmed.slice(0, 10)}...${trimmed.slice(-6)}`;
 }
 
-export function formatTimestamp(ts?: Timestamp | null): string {
-  if (!ts || typeof ts.toDate !== 'function') return 'Just now';
+export function formatTimestamp(ts?: string | null): string {
+  if (!ts) return 'Just now';
+  const parsed = new Date(ts);
+  if (Number.isNaN(parsed.getTime())) return 'Just now';
   return new Intl.DateTimeFormat('en-US', {
     month: 'short',
     day: 'numeric',
     year: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
-  }).format(ts.toDate());
+  }).format(parsed);
 }
 
 export function formatTransactionType(type: TransactionType): string {
@@ -245,7 +277,6 @@ export function parseReferralParam(): number | null {
 export function buildExplorerTxUrl(explorerUrl?: string, txHash?: string): string | null {
   if (!explorerUrl?.trim() || !txHash?.trim()) return null;
   const cleanHash = txHash.trim();
-  // Raw signed BOC strings (starting with te6...) are not direct explorer tx hashes
   const isExplorerHash =
     /^[0-9a-fA-F]{64}$/.test(cleanHash) || /^[A-Za-z0-9+/=_-]{43,44}$/.test(cleanHash);
   if (!isExplorerHash) return null;

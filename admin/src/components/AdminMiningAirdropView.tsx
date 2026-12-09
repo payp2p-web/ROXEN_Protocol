@@ -12,24 +12,19 @@ import {
   CampaignStatus,
   type MiningRatesConfig,
   type PlatformConfig,
-  type UserProfile,
 } from '@shared/types';
 
 interface AdminMiningAirdropViewProps {
-  users: UserProfile[];
   platformConfig: PlatformConfig | null;
   miningRates: MiningRatesConfig | null;
   campaigns: AirdropCampaign[];
-  actor: { uid: string; email: string };
   onRefresh: () => Promise<void>;
 }
 
 export function AdminMiningAirdropView({
-  users,
   platformConfig,
   miningRates,
   campaigns,
-  actor,
   onRefresh,
 }: AdminMiningAirdropViewProps) {
   const [levelCount, setLevelCount] = useState(10);
@@ -81,7 +76,7 @@ export function AdminMiningAirdropView({
     }
     setSavingRates(true);
     try {
-      await saveMiningRates(parsed, actor);
+      await saveMiningRates(parsed);
       setFeedback({
         type: 'success',
         text: `Saved daily mining rates for ${Object.keys(parsed).length} NFT level(s).`,
@@ -101,12 +96,7 @@ export function AdminMiningAirdropView({
     setFeedback(null);
     setRunningAccrual(true);
     try {
-      const res = await runMiningAccrualCycle({
-        users,
-        miningRates,
-        miningTokenSymbol: miningSymbol,
-        actor,
-      });
+      const res = await runMiningAccrualCycle();
       setFeedback({
         type: 'success',
         text: `24-hour cycle complete: accrued ${formatTokenAmount(res.totalTokensAccrued)} ${miningSymbol} across ${res.accruedUsers} user(s); unlocked ${res.unlockedUsers} NFT level upgrade(s); skipped ${res.skippedUnconfigured} due to unconfigured level rate.`,
@@ -138,20 +128,17 @@ export function AdminMiningAirdropView({
     }
     setSavingCampaign(true);
     try {
-      await saveAirdropCampaign(
-        {
-          title: title.trim(),
-          tokenSymbol: tokenSymbol.trim(),
-          allocationPerReferral: alloc,
-          minDirectReferrals: Math.max(0, Number.parseInt(minDirectReferrals || '0', 10) || 0),
-          requireDuoActive,
-          startDate,
-          endDate,
-          status,
-          notes,
-        },
-        actor,
-      );
+      await saveAirdropCampaign({
+        title: title.trim(),
+        tokenSymbol: tokenSymbol.trim(),
+        allocationPerReferral: alloc,
+        minDirectReferrals: Math.max(0, Number.parseInt(minDirectReferrals || '0', 10) || 0),
+        requireDuoActive,
+        startDate,
+        endDate,
+        status,
+        notes,
+      });
       setTitle('');
       setAllocationPerReferral('');
       setNotes('');
@@ -171,7 +158,7 @@ export function AdminMiningAirdropView({
     setFeedback(null);
     setSyncingCampaignId(c.campaignId);
     try {
-      await saveAirdropCampaign({ ...c, status: next }, actor);
+      await saveAirdropCampaign({ ...c, status: next });
       setFeedback({ type: 'success', text: `Campaign "${c.title}" marked ${next}.` });
       await onRefresh();
     } catch (err) {
@@ -188,7 +175,7 @@ export function AdminMiningAirdropView({
     setFeedback(null);
     setSyncingCampaignId(c.campaignId);
     try {
-      const updated = await recalculateAirdropAllocations(c, users, actor);
+      const updated = await recalculateAirdropAllocations(c);
       setFeedback({
         type: 'success',
         text: `Updated eligible airdrop balances for ${updated} member(s) under "${c.title}".`,
@@ -237,8 +224,7 @@ export function AdminMiningAirdropView({
               Daily Mining Rates ({miningSymbol} / 24h)
             </h2>
             <p className="text-xs text-slate-400">
-              Leave blank for unconfigured levels. Scheduled Cloud Function also reads this exact
-              table.
+              Leave blank for unconfigured levels. Executed server-side via Supabase Edge Functions.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2.5">

@@ -32,14 +32,12 @@ import {
   type PlatformConfig,
   type TransactionRecord,
   TransactionType,
-  type UserPrivate,
   type UserProfile,
   VALIDATION_LIMITS,
 } from '@shared/types';
 
 interface ProfileViewProps {
   profile: UserProfile;
-  userPrivate: UserPrivate | null;
   platformConfig: PlatformConfig | null;
   transactions: TransactionRecord[];
   onSignOut: () => Promise<void>;
@@ -50,7 +48,6 @@ type TxFilter = 'ALL' | 'DUO' | 'COMMISSIONS' | 'MINING' | 'REWARDS';
 
 export function ProfileView({
   profile,
-  userPrivate,
   platformConfig,
   transactions,
   onSignOut,
@@ -112,7 +109,7 @@ export function ProfileView({
     }
     setSavingName(true);
     try {
-      await updateDisplayName(profile.uid, profile.userId, trimmed);
+      await updateDisplayName(profile.uid, trimmed);
       setEditingName(false);
       setFeedback({
         type: 'success',
@@ -153,7 +150,7 @@ export function ProfileView({
       if (previewUrl) URL.revokeObjectURL(previewUrl);
       setPreviewUrl(null);
       setPendingFile(null);
-      setFeedback({ type: 'success', text: 'Profile picture uploaded to Firebase Storage.' });
+      setFeedback({ type: 'success', text: 'Profile picture uploaded to Supabase Storage.' });
       await onRefresh();
     } catch (err) {
       setFeedback({
@@ -174,16 +171,15 @@ export function ProfileView({
     try {
       const conn = await connectTonWallet(
         'all',
-        Boolean(profile.walletAddress),
+        true,
         platformConfig?.walletConnectProjectId,
+        'BIND_WALLET',
       );
       await bindVerifiedWallet({
-        uid: profile.uid,
-        userId: profile.userId,
-        walletAddress: conn.address,
-        signatureMessage: conn.message,
-        signature: conn.signature,
-        allowSharedWallets: Boolean(platformConfig?.allowSharedWallets),
+        rawAddress: conn.rawAddress,
+        friendlyAddress: conn.address,
+        publicKey: conn.publicKey,
+        tonProof: conn.tonProof,
       });
       setFeedback({
         type: 'success',
@@ -345,7 +341,9 @@ export function ProfileView({
               <div>
                 <p className="text-slate-400">Authentication</p>
                 <p className="text-sm text-slate-200 truncate mt-0.5">
-                  {userPrivate?.email || 'Verified Wallet Session'}
+                  {profile.email && !profile.email.endsWith('@wallet.roxen.local')
+                    ? profile.email
+                    : 'Verified Wallet Session'}
                 </p>
               </div>
             </div>
@@ -381,8 +379,8 @@ export function ProfileView({
               <p className="text-xs text-emerald-300 flex items-center gap-1.5">
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
                 Verified via TON Connect 2.0
-                {userPrivate?.walletVerifiedAt
-                  ? ` · ${formatTimestamp(userPrivate.walletVerifiedAt)}`
+                {profile.walletVerifiedAt
+                  ? ` · ${formatTimestamp(profile.walletVerifiedAt)}`
                   : ''}
               </p>
             </div>

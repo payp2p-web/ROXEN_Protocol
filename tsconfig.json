@@ -27,5 +27,5 @@
     "allowImportingTsExtensions": true,
     "noEmit": true
   },
-  "exclude": ["dist", "dist-user", "dist-admin", "firebase-functions"]
+  "exclude": ["dist", "dist-user", "dist-admin", "supabase"]
 }

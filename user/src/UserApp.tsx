@@ -1,47 +1,33 @@
 import { useCallback, useEffect, useState } from 'react';
-import {
-  onAuthStateChanged,
-  signInAnonymously,
-  signOut,
-  type User,
-} from 'firebase/auth';
-import {
-  collection,
-  doc,
-  getDoc,
-  getDocs,
-  limit,
-  onSnapshot,
-  query,
-  where,
-} from 'firebase/firestore';
+import type { User } from '@supabase/supabase-js';
 import { Home, Pickaxe, ShieldAlert, User as UserIcon, Users } from 'lucide-react';
 import {
   connectTonWallet,
   disconnectTonWallet,
   type TonWalletOption,
-  type WalletSignatureProof,
 } from '@shared/blockchain';
 import { RoxenMark, UserAvatar } from '@shared/components/RoxenMark';
-import { auth, db, handleFirestoreError } from '@shared/firebase';
+import { SupabaseSetupScreen } from '@shared/components/SupabaseSetupScreen';
+import { mapAppSettingsRow, mapProfileRow, type DbRow } from '@shared/mappers';
 import {
+  fetchActiveAirdropCampaigns,
   fetchDownstreamTeam,
-  fetchUserPrivate,
+  fetchPublicPlatformData,
+  fetchUserProfile,
   fetchUserRewardPayouts,
   fetchUserTransactions,
   registerUserAtomically,
+  verifyTonWalletLogin,
 } from '@shared/services/userService';
+import { isSupabaseConfigured, supabase } from '@shared/supabase';
 import {
   AccountStatus,
   type AirdropCampaign,
-  CampaignStatus,
   type MiningRatesConfig,
-  OperationType,
   type PlatformConfig,
   type RewardPayout,
   type RewardPoolConfig,
   type TransactionRecord,
-  type UserPrivate,
   type UserProfile,
 } from '@shared/types';
 import { AuthScreen } from './components/AuthScreen';
@@ -60,12 +46,20 @@ const NAV_ITEMS: Array<{ id: UserTab; label: string; icon: typeof Home }> = [
 ];
 
 export function UserApp() {
+  if (!isSupabaseConfigured || !supabase) {
+    return <SupabaseSetupScreen scopeLabel="User Website" />;
+  }
+
+  return <ConfiguredUserApp />;
+}
+
+function ConfiguredUserApp() {
+  const client = supabase!;
   const [authReady, setAuthReady] = useState(false);
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [authUser, setAuthUser] = useState<User | null>(null);
   const [profileLoading, setProfileLoading] = useState(true);
   const [profile, setProfile] = useState<UserProfile | null>(null);
-  const [userPrivate, setUserPrivate] = useState<UserPrivate | null>(null);
-  const [walletProof, setWalletProof] = useState<WalletSignatureProof | null>(null);
+  const [pendingWalletAddress, setPendingWalletAddress] = useState<string | null>(null);
 
   const [platformConfig, setPlatformConfig] = useState<PlatformConfig | null>(null);
   const [miningRates, setMiningRates] = useState<MiningRatesConfig | null>(null);
@@ -86,82 +80,109 @@ export function UserApp() {
   useEffect(() => {
     void (async () => {
       try {
-        const snap = await getDoc(doc(db, 'config', 'platform'));
-        if (snap.exists()) {
-          setPlatformConfig(snap.data() as PlatformConfig);
-        }
+        const pub = await fetchPublicPlatformData();
+        if (pub.platformConfig) setPlatformConfig(pub.platformConfig);
+        if (pub.miningRates) setMiningRates(pub.miningRates);
+        if (pub.rewardPool) setRewardPool(pub.rewardPool);
       } catch {
-        // Unconfigured platform doc defaults cleanly
+        // Default platform settings remain active
       }
     })();
   }, []);
 
-  // Auth state subscription
+  // Supabase auth session lifecycle
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (user) => {
-      setFirebaseUser(user);
+    let mounted = true;
+    void client.auth.getSession().then(({ data }) => {
+      if (!mounted) return;
+      const user = data.session?.user ?? null;
+      setAuthUser(user);
       setAuthReady(true);
       if (!user) {
         setProfile(null);
-        setUserPrivate(null);
-        setDownstreamMembers([]);
-        setTransactions([]);
-        setRewardPayouts([]);
         setProfileLoading(false);
       } else {
+        const appMeta = (user.app_metadata || {}) as Record<string, unknown>;
+        if (appMeta.verified_wallet_friendly) {
+          setPendingWalletAddress(String(appMeta.verified_wallet_friendly));
+        }
         setProfileLoading(true);
       }
     });
-    return unsub;
-  }, []);
 
-  // Live listener on the signed-in user's own profile (strictly single doc, gated on authReady)
-  const uid = firebaseUser?.uid ?? null;
+    const { data: sub } = client.auth.onAuthStateChange((_event, session) => {
+      const user = session?.user ?? null;
+      setAuthUser(user);
+      setAuthReady(true);
+      if (!user) {
+        setProfile(null);
+        setDownstreamMembers([]);
+        setTransactions([]);
+        setRewardPayouts([]);
+        setPendingWalletAddress(null);
+        setProfileLoading(false);
+      } else {
+        const appMeta = (user.app_metadata || {}) as Record<string, unknown>;
+        if (appMeta.verified_wallet_friendly) {
+          setPendingWalletAddress(String(appMeta.verified_wallet_friendly));
+        }
+        setProfileLoading(true);
+      }
+    });
+
+    return () => {
+      mounted = false;
+      sub.subscription.unsubscribe();
+    };
+  }, [client]);
+
+  const uid = authUser?.id ?? null;
+
+  // Fetch initial profile when authenticated
   useEffect(() => {
     if (!authReady || !uid) return;
-    const unsub = onSnapshot(
-      doc(db, 'userProfiles', uid),
-      (snap) => {
-        setProfile(snap.exists() ? (snap.data() as UserProfile) : null);
-        setProfileLoading(false);
-      },
-      (err) => {
-        setProfileLoading(false);
-        handleFirestoreError(err, OperationType.GET, `userProfiles/${uid}`);
-      },
-    );
-    return unsub;
+    let active = true;
+    void (async () => {
+      try {
+        const loaded = await fetchUserProfile(uid);
+        if (active) {
+          setProfile(loaded);
+        }
+      } catch (err) {
+        if (active) {
+          setAuthError(err instanceof Error ? err.message : 'Unable to load user profile.');
+        }
+      } finally {
+        if (active) {
+          setProfileLoading(false);
+        }
+      }
+    })();
+    return () => {
+      active = false;
+    };
   }, [authReady, uid]);
 
   const loadUserData = useCallback(async () => {
     if (!uid || !profile) return;
     setTeamLoading(true);
     try {
-      const [priv, team, txs, payouts, platSnap, ratesSnap, poolSnap, campSnap] =
-        await Promise.all([
-          fetchUserPrivate(uid),
-          fetchDownstreamTeam(uid),
-          fetchUserTransactions(uid),
-          fetchUserRewardPayouts(uid),
-          getDoc(doc(db, 'config', 'platform')),
-          getDoc(doc(db, 'config', 'miningRates')),
-          getDoc(doc(db, 'config', 'rewardPool')),
-          getDocs(
-            query(
-              collection(db, 'airdropCampaigns'),
-              where('status', '==', CampaignStatus.ACTIVE),
-              limit(20),
-            ),
-          ),
-        ]);
-      setUserPrivate(priv);
+      const [latestProfile, team, txs, payouts, pubData, camps] = await Promise.all([
+        fetchUserProfile(uid),
+        fetchDownstreamTeam(),
+        fetchUserTransactions(uid),
+        fetchUserRewardPayouts(uid),
+        fetchPublicPlatformData(),
+        fetchActiveAirdropCampaigns(),
+      ]);
+      if (latestProfile) setProfile(latestProfile);
       setDownstreamMembers(team);
       setTransactions(txs);
       setRewardPayouts(payouts);
-      if (platSnap.exists()) setPlatformConfig(platSnap.data() as PlatformConfig);
-      if (ratesSnap.exists()) setMiningRates(ratesSnap.data() as MiningRatesConfig);
-      if (poolSnap.exists()) setRewardPool(poolSnap.data() as RewardPoolConfig);
-      setActiveCampaigns(campSnap.docs.map((d) => d.data() as AirdropCampaign));
+      if (pubData.platformConfig) setPlatformConfig(pubData.platformConfig);
+      if (pubData.miningRates) setMiningRates(pubData.miningRates);
+      if (pubData.rewardPool) setRewardPool(pubData.rewardPool);
+      setActiveCampaigns(camps);
     } finally {
       setTeamLoading(false);
     }
@@ -173,62 +194,81 @@ export function UserApp() {
     }
   }, [profile?.uid, loadUserData]);
 
+  // Supabase Realtime updates for profile, transactions, and global settings
+  useEffect(() => {
+    if (!uid || !profile) return;
+    const channel = client
+      .channel(`roxen-user-${uid}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'profiles', filter: `id=eq.${uid}` },
+        (payload) => {
+          if (payload.new && typeof payload.new === 'object') {
+            setProfile(mapProfileRow(payload.new as DbRow));
+          }
+        },
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'transactions', filter: `user_uuid=eq.${uid}` },
+        () => {
+          void fetchUserTransactions(uid).then(setTransactions).catch(() => undefined);
+        },
+      )
+      .on(
+        'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'app_settings', filter: `id=eq.global` },
+        (payload) => {
+          if (payload.new && typeof payload.new === 'object') {
+            const mapped = mapAppSettingsRow(payload.new as DbRow);
+            setPlatformConfig(mapped.platformConfig);
+            setMiningRates(mapped.miningRates);
+            setRewardPool(mapped.rewardPool);
+          }
+        },
+      )
+      .subscribe();
+
+    return () => {
+      void client.removeChannel(channel);
+    };
+  }, [client, uid, profile?.uid]);
+
   const handleConnectTonWallet = async (preferredWallet: TonWalletOption) => {
     setAuthError(null);
     setBusyWallet(preferredWallet);
     try {
       const conn = await connectTonWallet(
         preferredWallet,
-        false,
+        true,
         platformConfig?.walletConnectProjectId,
+        'LOGIN',
       );
-      setWalletProof({
-        address: conn.address,
+      setPendingWalletAddress(conn.address);
+
+      const verified = await verifyTonWalletLogin({
         rawAddress: conn.rawAddress,
-        providerLabel: conn.providerLabel,
-        message: conn.message,
-        signature: conn.signature,
+        friendlyAddress: conn.address,
+        publicKey: conn.publicKey,
+        tonProof: conn.tonProof,
       });
 
-      if (!auth.currentUser) {
-        try {
-          await signInAnonymously(auth);
-        } catch (firebaseErr) {
-          const msg = firebaseErr instanceof Error ? firebaseErr.message : String(firebaseErr);
-          if (
-            msg.includes('operation-not-allowed') ||
-            msg.includes('admin-restricted-operation')
-          ) {
-            throw new Error(
-              'TON wallet verified, but Anonymous Auth is not enabled in Firebase Console yet. Enable Authentication → Sign-in method → Anonymous to complete TON wallet sign-in.',
-            );
-          }
-          throw firebaseErr;
-        }
+      if (verified.profile) {
+        setProfile(verified.profile);
       }
     } catch (err) {
-      setAuthError(
-        err instanceof Error ? err.message : 'Unable to connect TON wallet.',
-      );
+      setAuthError(err instanceof Error ? err.message : 'Unable to connect TON wallet.');
     } finally {
       setBusyWallet(null);
     }
   };
 
   const handleCompleteRegistration = async (refUserId: number | null) => {
-    if (!firebaseUser) return;
+    if (!authUser) return;
     setAuthError(null);
     setRegisterBusy(true);
     try {
-      const created = await registerUserAtomically({
-        uid: firebaseUser.uid,
-        email: firebaseUser.email || '',
-        referralUserId: refUserId,
-        walletAddress: walletProof?.address || '',
-        walletSignatureMessage: walletProof?.message || '',
-        walletSignature: walletProof?.signature || '',
-        allowSharedWallets: Boolean(platformConfig?.allowSharedWallets),
-      });
+      const created = await registerUserAtomically({ referralUserId: refUserId });
       setProfile(created);
     } catch (err) {
       setAuthError(
@@ -241,14 +281,15 @@ export function UserApp() {
 
   const handleSignOut = async () => {
     await disconnectTonWallet();
-    await signOut(auth);
-    setWalletProof(null);
+    await client.auth.signOut();
+    setPendingWalletAddress(null);
+    setProfile(null);
     setActiveTab('home');
   };
 
   const brandName = platformConfig?.platformName || 'ROXEN';
 
-  if (!authReady || (firebaseUser && profileLoading)) {
+  if (!authReady || (authUser && profileLoading)) {
     return (
       <div className="min-h-dvh flex flex-col items-center justify-center gap-4 text-slate-200">
         <RoxenMark logoUrl={platformConfig?.logoUrl} size={48} />
@@ -257,13 +298,13 @@ export function UserApp() {
     );
   }
 
-  if (!firebaseUser || !profile) {
+  if (!authUser || !profile) {
     return (
       <AuthScreen
-        connectedWalletAddress={walletProof?.address ?? null}
-        needsRegistration={Boolean(firebaseUser && !profile)}
-        isAuthenticated={Boolean(firebaseUser)}
-        currentUid={firebaseUser?.uid ?? null}
+        connectedWalletAddress={pendingWalletAddress}
+        needsRegistration={Boolean(authUser && !profile)}
+        isAuthenticated={Boolean(authUser)}
+        currentUid={authUser?.id ?? null}
         platformConfig={platformConfig}
         busyWallet={busyWallet}
         registerBusy={registerBusy}
@@ -283,8 +324,9 @@ export function UserApp() {
           <ShieldAlert className="w-10 h-10 text-rose-400 mx-auto" />
           <h1 className="font-display text-2xl font-bold text-white">Account Suspended</h1>
           <p className="text-sm text-slate-200 leading-relaxed">
-            User ID <span className="font-mono text-cyan-300">{profile.userId}</span> ({profile.displayName}) has
-            been suspended by an administrator. Please contact official {brandName} support.
+            User ID <span className="font-mono text-cyan-300">{profile.userId}</span> (
+            {profile.displayName}) has been suspended by an administrator. Please contact official{' '}
+            {brandName} support.
           </p>
           <button
             type="button"
@@ -300,7 +342,7 @@ export function UserApp() {
 
   return (
     <div className="min-h-dvh flex flex-col text-[#F4F6FF]">
-      {/* Desktop & Mobile Top Navigation Bar (Strict 3-zone contract, <= 56px height) */}
+      {/* Desktop & Mobile Top Navigation Bar */}
       <header className="sticky top-0 z-30 h-14 roxen-glass-bar border-b">
         <div className="max-w-6xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-8">
           <button
@@ -391,7 +433,6 @@ export function UserApp() {
         {activeTab === 'profile' && (
           <ProfileView
             profile={profile}
-            userPrivate={userPrivate}
             platformConfig={platformConfig}
             transactions={transactions}
             onSignOut={handleSignOut}
@@ -400,7 +441,7 @@ export function UserApp() {
         )}
       </main>
 
-      {/* Floating Neon Mobile Bottom Navigation Dock — EXACTLY 4 items: Home, Team, Mining, Profile */}
+      {/* Floating Neon Mobile Bottom Navigation Dock */}
       <nav
         aria-label="Bottom navigation"
         className="md:hidden fixed bottom-0 left-0 right-0 z-40 px-3 pb-safe pointer-events-none"
@@ -416,9 +457,7 @@ export function UserApp() {
                   type="button"
                   onClick={() => setActiveTab(item.id)}
                   className={`relative min-h-[48px] h-full flex flex-col items-center justify-center gap-1 transition-all cursor-pointer ${
-                    active
-                      ? 'text-white'
-                      : 'text-indigo-200/70 hover:text-white'
+                    active ? 'text-white' : 'text-indigo-200/70 hover:text-white'
                   }`}
                 >
                   <Icon

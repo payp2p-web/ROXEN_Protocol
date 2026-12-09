@@ -12,24 +12,19 @@ import {
   type RewardPeriod,
   RewardPeriodStatus,
   type RewardPoolConfig,
-  type UserProfile,
 } from '@shared/types';
 
 interface AdminRewardsViewProps {
-  users: UserProfile[];
   rewardPool: RewardPoolConfig | null;
   rewardPeriods: RewardPeriod[];
   platformConfig: PlatformConfig | null;
-  actor: { uid: string; email: string };
   onRefresh: () => Promise<void>;
 }
 
 export function AdminRewardsView({
-  users,
   rewardPool,
   rewardPeriods,
   platformConfig,
-  actor,
   onRefresh,
 }: AdminRewardsViewProps) {
   const [label, setLabel] = useState('');
@@ -75,9 +70,6 @@ export function AdminRewardsView({
         startDate,
         endDate,
         availableDistributionAmount: amount,
-        pool: rewardPool,
-        users,
-        actor,
       });
       setLabel('');
       setDistributionAmount('');
@@ -114,9 +106,7 @@ export function AdminRewardsView({
     try {
       await approveAndDistributeRewardPeriod({
         period: selectedPeriod,
-        payouts,
         txHash: payoutTxHash.trim(),
-        actor,
       });
       setPayoutTxHash('');
       setFeedback({

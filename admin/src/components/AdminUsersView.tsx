@@ -1,17 +1,21 @@
 import { useMemo, useState } from 'react';
 import { Ban, CheckCircle2, Search, Users, X } from 'lucide-react';
 import { UserAvatar } from '@shared/components/RoxenMark';
-import { formatTimestamp, formatTokenAmount, shortenAddress } from '@shared/domain';
+import {
+  collectDownstreamDescendants,
+  formatTimestamp,
+  formatTokenAmount,
+  shortenAddress,
+} from '@shared/domain';
 import { toggleUserSuspension } from '@shared/services/adminService';
 import { AccountStatus, type UserProfile } from '@shared/types';
 
 interface AdminUsersViewProps {
   users: UserProfile[];
-  actor: { uid: string; email: string };
   onRefresh: () => Promise<void>;
 }
 
-export function AdminUsersView({ users, actor, onRefresh }: AdminUsersViewProps) {
+export function AdminUsersView({ users, onRefresh }: AdminUsersViewProps) {
   const [search, setSearch] = useState('');
   const [selectedUser, setSelectedUser] = useState<UserProfile | null>(null);
   const [suspendReason, setSuspendReason] = useState('');
@@ -31,18 +35,9 @@ export function AdminUsersView({ users, actor, onRefresh }: AdminUsersViewProps)
     );
   }, [users, search]);
 
-  const inspectedDirect = useMemo(() => {
-    if (!selectedUser) return [];
-    return users.filter((u) => u.referredByUid === selectedUser.uid);
-  }, [users, selectedUser]);
-
-  const inspectedIndirect = useMemo(() => {
-    if (!selectedUser) return [];
-    return users.filter(
-      (u) =>
-        u.referredByUid !== selectedUser.uid &&
-        u.uplineChain.includes(selectedUser.uid),
-    );
+  const { direct: inspectedDirect, indirect: inspectedIndirect } = useMemo(() => {
+    if (!selectedUser) return { direct: [], indirect: [] };
+    return collectDownstreamDescendants(selectedUser.uid, users);
   }, [users, selectedUser]);
 
   const handleToggleSuspend = async (target: UserProfile) => {
@@ -51,7 +46,6 @@ export function AdminUsersView({ users, actor, onRefresh }: AdminUsersViewProps)
     try {
       const next = await toggleUserSuspension(
         target,
-        actor,
         suspendReason.trim() || 'Administrative review',
       );
       setSuspendReason('');

@@ -5,24 +5,19 @@ import {
   toUserFriendlyAddress,
   type Wallet,
 } from '@tonconnect/ui';
-import { DUO_ACTIVATION_PRICE, getMissingBlockchainConfig, getRewardTokenSymbol } from './domain';
-import type { PlatformConfig } from './types';
+import { DUO_ACTIVATION_PRICE, getMissingBlockchainConfig } from './domain';
+import { invokeEdgeFunction } from './supabase';
+import type { PlatformConfig, TonProofPayload } from './types';
 
 export type TonWalletOption = 'tonkeeper' | 'telegram-wallet' | 'mytonwallet' | 'tonhub' | 'all';
 
 export interface WalletConnectionResult {
   address: string;
   rawAddress: string;
+  publicKey: string;
   chainId: string;
   providerLabel: string;
-  message: string;
-  signature: string;
-}
-
-export interface WalletSignatureProof {
-  address: string;
-  rawAddress?: string;
-  providerLabel?: string;
+  tonProof: TonProofPayload;
   message: string;
   signature: string;
 }
@@ -77,7 +72,7 @@ function formatTonConnectError(err: unknown): Error {
   ) {
     if (isPrivatePreviewOrigin()) {
       return new Error(
-        'TON wallet could not read tonconnect-manifest.json because this AI Studio dev preview URL is private (returns 403 to external wallet apps). Publish the app to a public URL, or set a public HTTPS TON Connect Manifest URL in Admin Settings.',
+        'TON wallet could not read tonconnect-manifest.json because this dev preview URL is private (returns 403 to external wallet apps). Publish the app to a public URL, or set a public HTTPS TON Connect Manifest URL in Admin Settings.',
       );
     }
     return new Error(
@@ -94,8 +89,7 @@ function formatTonConnectError(err: unknown): Error {
 
 /**
  * Lazily initializes the singleton official TON Connect 2.0 UI client.
- * Exclusively supports The Open Network (TON) wallets (Tonkeeper, Wallet in Telegram,
- * MyTonWallet, Tonhub, OpenMask, DeWallet, etc.).
+ * Exclusively supports The Open Network (TON) wallets.
  */
 export function getTonConnectUI(customManifestUrl?: string | null): TonConnectUI {
   if (typeof window === 'undefined') {
@@ -135,40 +129,51 @@ export function getTonConnectUI(customManifestUrl?: string | null): TonConnectUI
   return tonConnectInstance;
 }
 
-function buildWalletResult(wallet: Wallet, nonce: string): WalletConnectionResult {
+function buildVerifiedWalletResult(wallet: Wallet, expectedNonce: string): WalletConnectionResult {
   const chain = wallet.account.chain;
   if (chain !== TON_MAINNET_CHAIN && chain !== TON_TESTNET_CHAIN) {
     throw new Error('Only The Open Network (TON) wallets are supported.');
   }
+  const publicKey = wallet.account.publicKey?.trim() || '';
+  if (!publicKey) {
+    throw new Error('Connected TON wallet did not provide an Ed25519 public key.');
+  }
+
+  const tonProofItem = wallet.connectItems?.tonProof;
+  if (!tonProofItem || !('proof' in tonProofItem) || !tonProofItem.proof) {
+    throw new Error(
+      'Wallet did not return a cryptographic tonProof signature. Reconnect and approve ownership verification in your TON wallet.',
+    );
+  }
+  if (tonProofItem.proof.payload !== expectedNonce) {
+    throw new Error('Signed tonProof nonce mismatch. Please reconnect your TON wallet.');
+  }
+
   const isTestnet = chain === TON_TESTNET_CHAIN;
   const friendlyAddress = toUserFriendlyAddress(wallet.account.address, isTestnet);
   const providerLabel = wallet.device?.appName || 'TON Wallet';
-
-  const tonProofItem = wallet.connectItems?.tonProof;
-  let signature = '';
-  let message = `TON Connect Verified Session\nNetwork: ${isTestnet ? 'TON Testnet' : 'TON Mainnet'}\nWallet: ${friendlyAddress}\nProvider: ${providerLabel}\nNonce: ${nonce}`;
-
-  if (tonProofItem && 'proof' in tonProofItem && tonProofItem.proof) {
-    signature = tonProofItem.proof.signature;
-    message = `TON Proof Verified\nDomain: ${tonProofItem.proof.domain.value}\nTimestamp: ${tonProofItem.proof.timestamp}\nPayload: ${tonProofItem.proof.payload}\nWallet: ${friendlyAddress}`;
-  } else {
-    signature = `tonconnect-session:${wallet.account.publicKey || wallet.account.address}`;
-  }
+  const proof: TonProofPayload = {
+    timestamp: tonProofItem.proof.timestamp,
+    domain: {
+      lengthBytes: tonProofItem.proof.domain.lengthBytes,
+      value: tonProofItem.proof.domain.value,
+    },
+    signature: tonProofItem.proof.signature,
+    payload: tonProofItem.proof.payload,
+  };
 
   return {
     address: friendlyAddress,
     rawAddress: wallet.account.address,
+    publicKey,
     chainId: chain,
     providerLabel,
-    message,
-    signature,
+    tonProof: proof,
+    message: `TON Proof Verified\nDomain: ${proof.domain.value}\nTimestamp: ${proof.timestamp}\nPayload: ${proof.payload}\nWallet: ${friendlyAddress}`,
+    signature: proof.signature,
   };
 }
 
-/**
- * Validates whether a string looks like a TON user-friendly (EQ/UQ/kQ/0Q, 48 chars)
- * or raw (0:64-hex) address.
- */
 export function isValidTonAddress(address: string): boolean {
   const clean = address.trim();
   if (/^(EQ|UQ|kQ|0Q)[A-Za-z0-9_-]{46}$/.test(clean)) return true;
@@ -177,40 +182,36 @@ export function isValidTonAddress(address: string): boolean {
 }
 
 /**
- * Returns the currently restored TON wallet session, if connected.
- */
-export function getConnectedTonWallet(): WalletConnectionResult | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    const ui = getTonConnectUI();
-    if (!ui.connected || !ui.wallet) return null;
-    return buildWalletResult(ui.wallet, 'restored');
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Opens the official TON Connect 2.0 modal for The Open Network (TON) wallets only.
- * Optionally opens directly to a specific wallet (tonkeeper, telegram-wallet, mytonwallet, tonhub).
- * Pass forceReconnect = true when switching wallets inside Profile.
+ * Connects a TON wallet and enforces signing a fresh single-use backend nonce (`wallet-nonce` Edge Function)
+ * via TON Connect `ton_proof` so wallet ownership is cryptographically verified server-side.
  */
 export async function connectTonWallet(
   preferredWallet: TonWalletOption = 'all',
   forceReconnect = false,
   customManifestUrl?: string | null,
+  noncePurpose: 'LOGIN' | 'BIND_WALLET' = 'LOGIN',
 ): Promise<WalletConnectionResult> {
   const ui = getTonConnectUI(customManifestUrl);
 
-  if (ui.connected && ui.wallet && !forceReconnect) {
-    return buildWalletResult(ui.wallet, Date.now().toString(36));
+  // Always disconnect an unverified or stale restored session when authenticating/binding
+  // so the wallet produces a fresh Ed25519 signature over our backend nonce.
+  if (ui.connected || forceReconnect) {
+    try {
+      await ui.disconnect();
+    } catch {
+      // Ignore disconnect cleanup error
+    }
   }
 
-  if (ui.connected && forceReconnect) {
-    await ui.disconnect();
+  const { nonce } = await invokeEdgeFunction<{ nonce: string; expiresAt: string }>(
+    'wallet-nonce',
+    { purpose: noncePurpose },
+  );
+
+  if (!nonce) {
+    throw new Error('Unable to obtain a verification challenge from Supabase.');
   }
 
-  const nonce = `roxen-ton-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   ui.setConnectRequestParameters({
     state: 'ready',
     value: { tonProof: nonce },
@@ -238,7 +239,7 @@ export async function connectTonWallet(
         settled = true;
         cleanup();
         try {
-          resolve(buildWalletResult(wallet, nonce));
+          resolve(buildVerifiedWalletResult(wallet, nonce));
         } catch (err) {
           void ui.disconnect();
           reject(formatTonConnectError(err));
@@ -284,6 +285,15 @@ export async function connectTonWallet(
   });
 }
 
+async function ensureConnectedForTx(customManifestUrl?: string | null): Promise<TonConnectUI> {
+  const ui = getTonConnectUI(customManifestUrl);
+  if (ui.connected && ui.wallet) {
+    return ui;
+  }
+  await connectTonWallet('all', false, customManifestUrl, 'LOGIN');
+  return ui;
+}
+
 export async function disconnectTonWallet(): Promise<void> {
   if (typeof window === 'undefined') return;
   try {
@@ -296,13 +306,6 @@ export async function disconnectTonWallet(): Promise<void> {
   }
 }
 
-/**
- * Initiates a real TON Connect transaction for DUO activation to the Admin-configured
- * TON treasury receiver wallet. Never simulates or fakes a transaction.
- * Note: For Jetton (GRAM) transfers, forward fee is attached as 0.05 TON gas;
- * if using a custom Jetton transfer smart contract or treasury receiver, set the
- * TON address in Admin Settings.
- */
 export async function sendDuoActivationTransaction(
   _fromAddress: string,
   config: PlatformConfig | null,
@@ -320,12 +323,8 @@ export async function sendDuoActivationTransaction(
     );
   }
 
-  const ui = getTonConnectUI(config.walletConnectProjectId);
-  if (!ui.connected || !ui.wallet) {
-    await connectTonWallet('all', false, config.walletConnectProjectId);
-  }
+  const ui = await ensureConnectedForTx(config.walletConnectProjectId);
 
-  // Validate network if Admin explicitly configured TON Testnet (-3) vs Mainnet (-239)
   const expectedChain = config.chainId?.trim();
   if (
     expectedChain &&
@@ -339,14 +338,11 @@ export async function sendDuoActivationTransaction(
     );
   }
 
-  // Send 0.05 TON gas attachment with DUO activation intent via TON Connect.
-  // For exact GRAM Jetton transfer, send 0.25 GRAM directly from Tonkeeper/Wallet to the
-  // configured treasury TON address and submit your transaction hash if preferred.
   const decimals = config.xrockDecimals ?? 9;
   const isNativeTon = config.xrockContractAddress!.trim().toUpperCase() === 'TON';
   const amountNano = isNativeTon
     ? (BigInt(Math.round(DUO_ACTIVATION_PRICE * 1_000_000)) * 10n ** BigInt(decimals)) / 1_000_000n
-    : 50_000_000n; // 0.05 TON network gas fee
+    : 50_000_000n;
 
   const result = await ui.sendTransaction({
     validUntil: Math.floor(Date.now() / 1000) + 300,
@@ -364,10 +360,6 @@ export async function sendDuoActivationTransaction(
   return result.boc.slice(0, 128);
 }
 
-/**
- * Initiates a real TON Connect payout transaction directly to a referrer's connected TON wallet.
- * Used by Admin inside the GRAM Payouts tab when sending from the connected treasury wallet.
- */
 export async function sendXrockDirectPayout(
   toAddress: string,
   amount: number,
@@ -380,10 +372,7 @@ export async function sendXrockDirectPayout(
     throw new Error('GRAM Jetton master address is not configured in Admin Settings.');
   }
 
-  const ui = getTonConnectUI(config.walletConnectProjectId);
-  if (!ui.connected || !ui.wallet) {
-    await connectTonWallet('all', false, config.walletConnectProjectId);
-  }
+  const ui = await ensureConnectedForTx(config.walletConnectProjectId);
 
   const decimals = config.xrockDecimals ?? 9;
   const isNativeTon = config.xrockContractAddress.trim().toUpperCase() === 'TON';
@@ -405,121 +394,4 @@ export async function sendXrockDirectPayout(
     throw new Error('TON wallet did not return a signed transaction BOC.');
   }
   return result.boc.slice(0, 128);
-}
-
-/**
- * Real on-chain TON transaction verification via the Admin-configured TON API / TonCenter endpoint.
- * Supports TonAPI (`/v2/blockchain/transactions/{hash}`), TonCenter v3 (`/api/v3/transactions?hash=`),
- * and standard 64-char hex or 44-char base64 TON transaction hashes.
- */
-export async function verifyTonTransferReceipt(
-  txHash: string,
-  config: PlatformConfig | null,
-  expectedAmount = DUO_ACTIVATION_PRICE,
-): Promise<OnChainVerificationResult> {
-  const missing = getMissingBlockchainConfig(config);
-  if (missing.length > 0 || !config) {
-    return {
-      verified: false,
-      status: 'UNCONFIGURED',
-      message: `Missing TON configuration: ${missing.join(', ')}.`,
-    };
-  }
-
-  const cleanHash = txHash.trim();
-  const isHex64 = /^[0-9a-fA-F]{64}$/.test(cleanHash);
-  const isBase64Hash = /^[A-Za-z0-9+/=_-]{43,44}$/.test(cleanHash);
-  if (!isHex64 && !isBase64Hash) {
-    return {
-      verified: false,
-      status: 'INVALID',
-      message:
-        'Invalid TON transaction hash format (expected 64-character hex or 44-character base64 hash from Tonviewer / Tonscan).',
-    };
-  }
-
-  try {
-    const baseRpc = config.rpcUrl!.trim().replace(/\/+$/, '');
-    const isTonCenter = baseRpc.toLowerCase().includes('toncenter.com');
-    const url = isTonCenter
-      ? `${baseRpc.includes('/api/v3') ? baseRpc : `${baseRpc}/api/v3`}/transactions?hash=${encodeURIComponent(cleanHash)}&limit=1`
-      : baseRpc.toLowerCase().includes('tonapi.io')
-        ? `${baseRpc.endsWith('/v2') ? baseRpc : `${baseRpc}/v2`}/blockchain/transactions/${encodeURIComponent(cleanHash)}`
-        : `${baseRpc}/blockchain/transactions/${encodeURIComponent(cleanHash)}`;
-
-    const response = await fetch(url, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-    });
-
-    if (response.status === 404) {
-      return {
-        verified: false,
-        status: 'PENDING',
-        message: 'Transaction not found on TON yet. Confirm the hash on Tonviewer and retry.',
-      };
-    }
-
-    if (!response.ok) {
-      return {
-        verified: false,
-        status: 'FAILED',
-        message: `TON API returned HTTP ${response.status}. Verify the RPC endpoint URL in Admin Settings.`,
-      };
-    }
-
-    const rawJson = (await response.json()) as Record<string, unknown>;
-    if (isTonCenter && Array.isArray(rawJson.transactions)) {
-      const txs = rawJson.transactions as Array<Record<string, unknown>>;
-      if (txs.length === 0) {
-        return {
-          verified: false,
-          status: 'PENDING',
-          message: 'Transaction not found on TonCenter yet. Retry shortly.',
-        };
-      }
-      const firstTx = txs[0];
-      const mcBlock = Number(firstTx.mc_block_seqno || 0) || undefined;
-      return {
-        verified: true,
-        status: 'VERIFIED',
-        message: `Confirmed TON transaction on TonCenter for ${expectedAmount} ${getRewardTokenSymbol(config)} (masterchain seqno #${mcBlock ?? 'confirmed'}). Verify Jetton transfer amount in explorer before approving.`,
-        blockNumber: mcBlock,
-      };
-    }
-
-    const data = rawJson as {
-      success?: boolean;
-      aborted?: boolean;
-      mc_block_seqno?: number;
-      in_msg?: {
-        source?: { address?: string };
-        destination?: { address?: string };
-        value?: number | string;
-      };
-    };
-
-    if (data.aborted || data.success === false) {
-      return {
-        verified: false,
-        status: 'FAILED',
-        message: 'TON transaction was aborted / failed on-chain.',
-      };
-    }
-
-    return {
-      verified: true,
-      status: 'VERIFIED',
-      message: `Confirmed TON transaction for ${expectedAmount} ${getRewardTokenSymbol(config)} (masterchain seqno #${data.mc_block_seqno ?? 'confirmed'}). Verify Jetton transfer amount in explorer before approving.`,
-      blockNumber: data.mc_block_seqno,
-      fromAddress: data.in_msg?.source?.address,
-      toAddress: data.in_msg?.destination?.address,
-    };
-  } catch (err) {
-    return {
-      verified: false,
-      status: 'FAILED',
-      message: `TON API lookup failed: ${err instanceof Error ? err.message : String(err)}`,
-    };
-  }
 }

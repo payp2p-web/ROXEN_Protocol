@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
-import { collection, doc, getDoc, getDocs, limit, query } from 'firebase/firestore';
+import type { User } from '@supabase/supabase-js';
 import {
   Coins,
   Crown,
@@ -16,20 +15,26 @@ import {
   X,
 } from 'lucide-react';
 import { RoxenMark } from '@shared/components/RoxenMark';
+import { SupabaseSetupScreen } from '@shared/components/SupabaseSetupScreen';
 import { formatTimestamp } from '@shared/domain';
-import { auth, db, googleProvider } from '@shared/firebase';
 import {
   checkIsAuthorizedAdmin,
+  fetchAdminSettingsBundle,
   fetchAllAdmins,
   fetchAllAuditLogsAdmin,
+  fetchAllCampaignsAdmin,
+  fetchAllDuosAdmin,
+  fetchAllRewardPeriodsAdmin,
   fetchAllTransactionsAdmin,
   fetchAllUsersAdmin,
 } from '@shared/services/adminService';
+import { isSupabaseConfigured, supabase } from '@shared/supabase';
 import type {
   AdminRecord,
   AdminRole,
   AirdropCampaign,
   AuditLogRecord,
+  DuoRecord,
   MiningRatesConfig,
   PlatformConfig,
   RewardPeriod,
@@ -50,16 +55,25 @@ type AdminSection = 'overview' | 'users' | 'ledger' | 'mining' | 'rewards' | 'se
 const SIDEBAR_ITEMS: Array<{ id: AdminSection; label: string; icon: typeof LayoutDashboard }> = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'users', label: 'Users & Referrals', icon: Users },
-  { id: 'ledger', label: 'Transactions', icon: ReceiptText },
+  { id: 'ledger', label: 'Transactions & DUO', icon: ReceiptText },
   { id: 'mining', label: 'Mining & Airdrops', icon: Pickaxe },
   { id: 'rewards', label: '30-Day Rewards', icon: Coins },
   { id: 'settings', label: 'Settings & Roles', icon: Settings },
-  { id: 'audit', label: 'Audit Logs', icon: FileText },
+  { id: 'audit', label: 'Activity Logs', icon: FileText },
 ];
 
 export function AdminApp() {
+  if (!isSupabaseConfigured || !supabase) {
+    return <SupabaseSetupScreen scopeLabel="Admin Website" />;
+  }
+
+  return <ConfiguredAdminApp />;
+}
+
+function ConfiguredAdminApp() {
+  const client = supabase!;
   const [authReady, setAuthReady] = useState(false);
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [authUser, setAuthUser] = useState<User | null>(null);
   const [checkingRole, setCheckingRole] = useState(false);
   const [authorizedRole, setAuthorizedRole] = useState<AdminRole | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
@@ -71,6 +85,7 @@ export function AdminApp() {
 
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [transactions, setTransactions] = useState<TransactionRecord[]>([]);
+  const [duos, setDuos] = useState<DuoRecord[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
   const [admins, setAdmins] = useState<AdminRecord[]>([]);
   const [platformConfig, setPlatformConfig] = useState<PlatformConfig | null>(null);
@@ -79,70 +94,76 @@ export function AdminApp() {
   const [campaigns, setCampaigns] = useState<AirdropCampaign[]>([]);
   const [rewardPeriods, setRewardPeriods] = useState<RewardPeriod[]>([]);
 
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (user) => {
-      setFirebaseUser(user);
-      setAuthReady(true);
-      if (!user) {
-        setAuthorizedRole(null);
-        setCheckingRole(false);
-        return;
-      }
-      setCheckingRole(true);
-      const res = await checkIsAuthorizedAdmin(user.uid, user.email, user.emailVerified);
-      setAuthorizedRole(res.authorized ? res.role : null);
+  const verifyUserRole = useCallback(async (user: User | null) => {
+    setAuthUser(user);
+    setAuthReady(true);
+    if (!user) {
+      setAuthorizedRole(null);
       setCheckingRole(false);
-    });
-    return unsub;
+      return;
+    }
+    setCheckingRole(true);
+    const res = await checkIsAuthorizedAdmin();
+    setAuthorizedRole(res.authorized ? res.role : null);
+    setCheckingRole(false);
   }, []);
 
+  useEffect(() => {
+    let mounted = true;
+    void client.auth.getSession().then(({ data }) => {
+      if (mounted) {
+        void verifyUserRole(data.session?.user ?? null);
+      }
+    });
+
+    const { data: sub } = client.auth.onAuthStateChange((_event, session) => {
+      void verifyUserRole(session?.user ?? null);
+    });
+
+    return () => {
+      mounted = false;
+      sub.subscription.unsubscribe();
+    };
+  }, [client, verifyUserRole]);
+
   const loadAdminData = useCallback(async () => {
-    if (!firebaseUser || !authorizedRole) return;
+    if (!authUser || !authorizedRole) return;
     setRefreshing(true);
     try {
       const [
         allUsers,
         allTxs,
+        allDuos,
         allLogs,
         allAdmins,
-        platSnap,
-        ratesSnap,
-        poolSnap,
-        campSnap,
-        perSnap,
+        settingsBundle,
+        allCampaigns,
+        allPeriods,
       ] = await Promise.all([
         fetchAllUsersAdmin(),
         fetchAllTransactionsAdmin(),
+        fetchAllDuosAdmin(),
         fetchAllAuditLogsAdmin(),
         fetchAllAdmins(),
-        getDoc(doc(db, 'config', 'platform')),
-        getDoc(doc(db, 'config', 'miningRates')),
-        getDoc(doc(db, 'config', 'rewardPool')),
-        getDocs(query(collection(db, 'airdropCampaigns'), limit(100))),
-        getDocs(query(collection(db, 'rewardPeriods'), limit(100))),
+        fetchAdminSettingsBundle(),
+        fetchAllCampaignsAdmin(),
+        fetchAllRewardPeriodsAdmin(),
       ]);
 
       setUsers(allUsers);
       setTransactions(allTxs);
+      setDuos(allDuos);
       setAuditLogs(allLogs);
       setAdmins(allAdmins);
-      if (platSnap.exists()) setPlatformConfig(platSnap.data() as PlatformConfig);
-      if (ratesSnap.exists()) setMiningRates(ratesSnap.data() as MiningRatesConfig);
-      if (poolSnap.exists()) setRewardPool(poolSnap.data() as RewardPoolConfig);
-      setCampaigns(
-        campSnap.docs
-          .map((d) => d.data() as AirdropCampaign)
-          .sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0)),
-      );
-      setRewardPeriods(
-        perSnap.docs
-          .map((d) => d.data() as RewardPeriod)
-          .sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0)),
-      );
+      setPlatformConfig(settingsBundle.platformConfig);
+      setMiningRates(settingsBundle.miningRates);
+      setRewardPool(settingsBundle.rewardPool);
+      setCampaigns(allCampaigns);
+      setRewardPeriods(allPeriods);
     } finally {
       setRefreshing(false);
     }
-  }, [firebaseUser, authorizedRole]);
+  }, [authUser, authorizedRole]);
 
   useEffect(() => {
     if (authorizedRole) {
@@ -150,11 +171,45 @@ export function AdminApp() {
     }
   }, [authorizedRole, loadAdminData]);
 
-  const handleSignIn = async () => {
+  // Supabase Realtime updates for admin operations
+  useEffect(() => {
+    if (!authorizedRole) return;
+    const channel = client
+      .channel('roxen-admin-live')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, () => {
+        void fetchAllUsersAdmin().then(setUsers).catch(() => undefined);
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'duos' }, () => {
+        void fetchAllDuosAdmin().then(setDuos).catch(() => undefined);
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'transactions' }, () => {
+        void fetchAllTransactionsAdmin().then(setTransactions).catch(() => undefined);
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'activity_logs' }, () => {
+        void fetchAllAuditLogsAdmin().then(setAuditLogs).catch(() => undefined);
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'app_settings' }, () => {
+        void fetchAdminSettingsBundle()
+          .then((b) => {
+            setPlatformConfig(b.platformConfig);
+            setMiningRates(b.miningRates);
+            setRewardPool(b.rewardPool);
+          })
+          .catch(() => undefined);
+      })
+      .subscribe();
+
+    return () => {
+      void client.removeChannel(channel);
+    };
+  }, [client, authorizedRole]);
+
+  const handleEmailSignIn = async (email: string, password: string) => {
     setAuthError(null);
     setAuthBusy(true);
     try {
-      await signInWithPopup(auth, googleProvider);
+      const { error } = await client.auth.signInWithPassword({ email, password });
+      if (error) throw new Error(error.message);
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Unable to sign in.');
     } finally {
@@ -162,8 +217,25 @@ export function AdminApp() {
     }
   };
 
+  const handleGoogleSignIn = async () => {
+    setAuthError(null);
+    setAuthBusy(true);
+    try {
+      const { error } = await client.auth.signInWithOAuth({
+        provider: 'google',
+        options: {
+          redirectTo: window.location.href,
+        },
+      });
+      if (error) throw new Error(error.message);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Unable to start Google OAuth sign-in.');
+      setAuthBusy(false);
+    }
+  };
+
   const handleSignOut = async () => {
-    await signOut(auth);
+    await client.auth.signOut();
     setAuthorizedRole(null);
     setSection('overview');
   };
@@ -177,21 +249,22 @@ export function AdminApp() {
     );
   }
 
-  if (!firebaseUser || !authorizedRole) {
+  if (!authUser || !authorizedRole) {
     return (
       <AdminLoginScreen
-        firebaseUser={firebaseUser}
-        accessDenied={Boolean(firebaseUser && !authorizedRole)}
+        authUser={authUser}
+        accessDenied={Boolean(authUser && !authorizedRole)}
         busy={authBusy}
         error={authError}
         logoUrl={platformConfig?.logoUrl}
-        onSignIn={handleSignIn}
+        onEmailSignIn={handleEmailSignIn}
+        onGoogleSignIn={handleGoogleSignIn}
         onSignOut={handleSignOut}
       />
     );
   }
 
-  const actor = { uid: firebaseUser.uid, email: firebaseUser.email || '' };
+  const actor = { uid: authUser.id, email: authUser.email || '' };
   const activeItem = SIDEBAR_ITEMS.find((i) => i.id === section)!;
 
   return (
@@ -229,7 +302,7 @@ export function AdminApp() {
 
         <div className="p-4 border-t border-cyan-400/15 space-y-3">
           <div className="min-w-0 space-y-0.5">
-            <p className="text-xs font-medium text-white truncate">{firebaseUser.email}</p>
+            <p className="text-xs font-medium text-white truncate">{authUser.email}</p>
             <p className="text-[11px] font-mono inline-flex items-center gap-1.5 text-[#00F0FF]">
               {authorizedRole === 'SUPER_ADMIN' && (
                 <Crown className="w-3.5 h-3.5 text-[#FFD43B] fill-[#FFD43B] shrink-0" />
@@ -347,33 +420,29 @@ export function AdminApp() {
             />
           )}
           {section === 'users' && (
-            <AdminUsersView users={users} actor={actor} onRefresh={loadAdminData} />
+            <AdminUsersView users={users} onRefresh={loadAdminData} />
           )}
           {section === 'ledger' && (
             <AdminLedgerView
               transactions={transactions}
+              duos={duos}
               platformConfig={platformConfig}
-              actor={actor}
               onRefresh={loadAdminData}
             />
           )}
           {section === 'mining' && (
             <AdminMiningAirdropView
-              users={users}
               platformConfig={platformConfig}
               miningRates={miningRates}
               campaigns={campaigns}
-              actor={actor}
               onRefresh={loadAdminData}
             />
           )}
           {section === 'rewards' && (
             <AdminRewardsView
-              users={users}
               rewardPool={rewardPool}
               rewardPeriods={rewardPeriods}
               platformConfig={platformConfig}
-              actor={actor}
               onRefresh={loadAdminData}
             />
           )}
@@ -389,7 +458,7 @@ export function AdminApp() {
             <div className="space-y-6">
               <div className="space-y-1">
                 <h1 className="font-display text-2xl sm:text-3xl font-bold text-white">
-                  Immutable Audit Logs
+                  Immutable Activity Logs
                 </h1>
                 <p className="text-sm text-slate-400">
                   Append-only administrative security record. Cannot be edited or deleted even by
