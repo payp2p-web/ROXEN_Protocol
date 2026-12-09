@@ -1,122 +1,167 @@
-import { validateImageFile } from '../domain';
+import { apiRequest, setAdminSessionToken } from '../api';
 import {
   mapAdminRoleRow,
-  mapAppSettingsRow,
   mapAuditLogRow,
   mapCampaignRow,
+  mapDuoDistributionRow,
   mapDuoRow,
-  mapProfileRow,
   mapRewardPayoutRow,
   mapRewardPeriodRow,
+  mapTaskRow,
+  mapTaskSubmissionRow,
   mapTransactionRow,
   type DbRow,
 } from '../mappers';
-import { invokeEdgeFunction, requireSupabase } from '../supabase';
-import {
+import type {
   AccountStatus,
-  type AdminRecord,
+  AdminRecord,
   AdminRole,
-  type AirdropCampaign,
-  type AuditLogRecord,
-  type DuoRecord,
-  type MiningRatesConfig,
-  type PlatformConfig,
-  type RewardPayout,
-  type RewardPeriod,
-  type RewardPoolConfig,
-  type TransactionRecord,
-  type UserProfile,
+  AirdropCampaign,
+  AuditLogRecord,
+  DuoDistributionRecord,
+  DuoRecord,
+  MiningRatesConfig,
+  PlatformConfig,
+  RewardPayout,
+  RewardPeriod,
+  RewardPoolConfig,
+  TaskItem,
+  TaskSubmissionItem,
+  TransactionRecord,
+  UserProfile,
 } from '../types';
 
-export interface ServerOnChainVerificationResult {
-  verified: boolean;
-  status: 'VERIFIED' | 'PENDING' | 'FAILED' | 'UNCONFIGURED' | 'INVALID';
-  message: string;
-  blockNumber?: number;
+export interface AdminSessionPayload {
+  token: string;
+  expiresAt: string;
+  role: AdminRole;
+  user: UserProfile;
 }
 
-export async function checkIsAuthorizedAdmin(): Promise<{
-  authorized: boolean;
-  role: AdminRole | null;
+export interface AdminMiningDashboardData {
+  liveProtocolWallet: {
+    configured: boolean;
+    endpointUrl: string;
+    walletAddress: string;
+    tonBalance: number | null;
+    gramBalance: number | null;
+    roxenBalance: number | null;
+    error?: string;
+  };
+  accounting: {
+    miningPoolAllocation: number;
+    miningRewardAmount: number;
+    miningDurationDays: number;
+    miningPaused: boolean;
+    maxRewardPerUser: number;
+    totalMined: number;
+    totalClaimed: number;
+    remainingPool: number;
+    activeSessions: number;
+  };
+  sessions: Array<{
+    id: string;
+    userId: string;
+    memberId: number;
+    displayName: string;
+    telegramId: string;
+    walletAddress: string;
+    cycleNumber: number;
+    startAt: string;
+    endAt: string;
+    durationDays: number;
+    rewardAmount: number;
+    claimedAmount: number;
+    status: string;
+    claimTxHash: string;
+    claimedAt: string | null;
+    countdown: {
+      stage: number;
+      stageCode: string;
+      displayText: string;
+      claimable: boolean;
+    };
+  }>;
+  claims: Array<{
+    id: string;
+    session_id: string;
+    user_id: string;
+    member_id: number;
+    wallet_address: string;
+    amount: number;
+    token_symbol: string;
+    status: string;
+    tx_hash: string;
+    verified_on_chain: number;
+    notes: string;
+    created_at: string;
+  }>;
+}
+
+export async function fetchAdminBootstrapStatus(): Promise<{
+  bootstrapAvailable: boolean;
+  locked: boolean;
+  botUsername: string;
 }> {
+  return apiRequest('/api/admin/bootstrap-status', { method: 'GET', scope: 'public' });
+}
+
+export async function bootstrapSuperAdmin(params: {
+  bootstrapSecret: string;
+  telegramId?: string;
+  initData?: string;
+  displayName?: string;
+}): Promise<AdminSessionPayload> {
+  const res = await apiRequest<AdminSessionPayload>('/api/admin/bootstrap', {
+    method: 'POST',
+    body: params,
+    scope: 'public',
+  });
+  setAdminSessionToken(res.token);
+  return res;
+}
+
+export async function loginAdminWithTelegramInitData(
+  initData: string,
+): Promise<AdminSessionPayload> {
+  const res = await apiRequest<AdminSessionPayload>('/api/admin/auth/telegram', {
+    method: 'POST',
+    body: { initData },
+    scope: 'public',
+  });
+  setAdminSessionToken(res.token);
+  return res;
+}
+
+export async function loginAdminWithBotCode(params: {
+  telegramId: string;
+  code: string;
+}): Promise<AdminSessionPayload> {
+  const res = await apiRequest<AdminSessionPayload>('/api/admin/auth/code', {
+    method: 'POST',
+    body: params,
+    scope: 'public',
+  });
+  setAdminSessionToken(res.token);
+  return res;
+}
+
+export async function checkCurrentAdminSession(): Promise<{
+  role: AdminRole;
+  user: UserProfile;
+} | null> {
   try {
-    const client = requireSupabase();
-    const { data, error } = await client.rpc('get_my_admin_role');
-    if (error || !data) {
-      return { authorized: false, role: null };
-    }
-    const roleStr = String(data).toUpperCase();
-    if (
-      roleStr === AdminRole.SUPER_ADMIN ||
-      roleStr === AdminRole.ADMIN ||
-      roleStr === AdminRole.AUDITOR
-    ) {
-      return { authorized: true, role: roleStr as AdminRole };
-    }
-    return { authorized: false, role: null };
+    return await apiRequest<{ role: AdminRole; user: UserProfile }>('/api/admin/me', {
+      method: 'GET',
+      scope: 'admin',
+    });
   } catch {
-    return { authorized: false, role: null };
+    return null;
   }
 }
 
-export async function fetchAllUsersAdmin(): Promise<UserProfile[]> {
-  const client = requireSupabase();
-  const { data, error } = await client
-    .from('profiles')
-    .select('*')
-    .order('user_id', { ascending: true })
-    .limit(500);
-
-  if (error) throw new Error(error.message);
-  return ((data || []) as DbRow[]).map(mapProfileRow);
-}
-
-export async function fetchAllTransactionsAdmin(): Promise<TransactionRecord[]> {
-  const client = requireSupabase();
-  const { data, error } = await client
-    .from('transactions')
-    .select('*')
-    .order('created_at', { ascending: false })
-    .limit(500);
-
-  if (error) throw new Error(error.message);
-  return ((data || []) as DbRow[]).map(mapTransactionRow);
-}
-
-export async function fetchAllDuosAdmin(): Promise<DuoRecord[]> {
-  const client = requireSupabase();
-  const { data, error } = await client
-    .from('duos')
-    .select('*')
-    .order('created_at', { ascending: false })
-    .limit(500);
-
-  if (error) throw new Error(error.message);
-  return ((data || []) as DbRow[]).map(mapDuoRow);
-}
-
-export async function fetchAllAuditLogsAdmin(): Promise<AuditLogRecord[]> {
-  const client = requireSupabase();
-  const { data, error } = await client
-    .from('activity_logs')
-    .select('*')
-    .order('created_at', { ascending: false })
-    .limit(200);
-
-  if (error) throw new Error(error.message);
-  return ((data || []) as DbRow[]).map(mapAuditLogRow);
-}
-
-export async function fetchAllAdmins(): Promise<AdminRecord[]> {
-  const client = requireSupabase();
-  const { data, error } = await client
-    .from('admin_roles')
-    .select('*')
-    .order('created_at', { ascending: true })
-    .limit(100);
-
-  if (error) throw new Error(error.message);
-  return ((data || []) as DbRow[]).map(mapAdminRoleRow);
+export async function logoutAdminSession(): Promise<void> {
+  setAdminSessionToken(null);
 }
 
 export async function fetchAdminSettingsBundle(): Promise<{
@@ -124,154 +169,122 @@ export async function fetchAdminSettingsBundle(): Promise<{
   miningRates: MiningRatesConfig;
   rewardPool: RewardPoolConfig;
 }> {
-  const client = requireSupabase();
-  const { data, error } = await client
-    .from('app_settings')
-    .select('*')
-    .eq('id', 'global')
-    .single();
-
-  if (error || !data) throw new Error(error?.message || 'Unable to load app settings.');
-  return mapAppSettingsRow(data as DbRow);
-}
-
-export async function fetchAllCampaignsAdmin(): Promise<AirdropCampaign[]> {
-  const client = requireSupabase();
-  const { data, error } = await client
-    .from('airdrop_campaigns')
-    .select('*')
-    .order('created_at', { ascending: false })
-    .limit(100);
-
-  if (error) throw new Error(error.message);
-  return ((data || []) as DbRow[]).map(mapCampaignRow);
-}
-
-export async function fetchAllRewardPeriodsAdmin(): Promise<RewardPeriod[]> {
-  const client = requireSupabase();
-  const { data, error } = await client
-    .from('reward_periods')
-    .select('*')
-    .order('created_at', { ascending: false })
-    .limit(100);
-
-  if (error) throw new Error(error.message);
-  return ((data || []) as DbRow[]).map(mapRewardPeriodRow);
-}
-
-export async function fetchPayoutsForPeriod(periodCode: string): Promise<RewardPayout[]> {
-  const client = requireSupabase();
-  const { data, error } = await client
-    .from('reward_payouts')
-    .select('*')
-    .eq('period_code', periodCode)
-    .order('calculated_gram_reward', { ascending: false })
-    .limit(500);
-
-  if (error) throw new Error(error.message);
-  return ((data || []) as DbRow[]).map(mapRewardPayoutRow);
+  return apiRequest('/api/admin/settings', { method: 'GET', scope: 'admin' });
 }
 
 export async function savePlatformConfig(
   config: Omit<PlatformConfig, 'updatedAt' | 'updatedByUid'>,
   summary: string,
 ): Promise<void> {
-  await invokeEdgeFunction('admin-actions', {
-    action: 'save_platform_config',
-    config,
-    summary,
+  await apiRequest('/api/admin/settings', {
+    method: 'PATCH',
+    body: { ...config, summary },
+    scope: 'admin',
   });
 }
 
-export async function uploadPlatformLogo(file: File): Promise<string> {
-  if (file.type !== 'image/svg+xml') {
-    const validationErr = validateImageFile(file);
-    if (validationErr) throw new Error(validationErr);
-  } else if (file.size > 2 * 1024 * 1024) {
-    throw new Error('Logo exceeds the 2 MB maximum file size.');
+export async function encodePlatformLogoFile(file: File): Promise<string> {
+  if (file.type === 'image/svg+xml') {
+    if (file.size > 150 * 1024) {
+      throw new Error('SVG logo exceeds 150 KB maximum file size.');
+    }
+    const text = await file.text();
+    const encoded = btoa(unescape(encodeURIComponent(text)));
+    return `data:image/svg+xml;base64,${encoded}`;
   }
 
-  const client = requireSupabase();
-  const ext = (file.name.split('.').pop() || 'png').toLowerCase().replace(/[^a-z0-9]/g, '');
-  const objectPath = `roxen_logo_${Date.now()}.${ext}`;
-
-  const { error: upErr } = await client.storage
-    .from('branding')
-    .upload(objectPath, file, {
-      contentType: file.type,
-      cacheControl: '86400',
-      upsert: true,
-    });
-
-  if (upErr) throw new Error(upErr.message);
-
-  const { data } = client.storage.from('branding').getPublicUrl(objectPath);
-  return data.publicUrl;
+  if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+    throw new Error('Logo must be PNG, JPEG, WebP, or SVG.');
+  }
+  const bitmap = await createImageBitmap(file);
+  const maxDim = 256;
+  const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Unable to process logo file.');
+  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  return canvas.toDataURL('image/png');
 }
 
-export async function saveMiningRates(rates: Record<string, number>): Promise<void> {
-  await invokeEdgeFunction('admin-actions', {
-    action: 'save_mining_rates',
-    rates,
+export async function fetchAllUsersAdmin(): Promise<UserProfile[]> {
+  const res = await apiRequest<{ users: UserProfile[] }>('/api/admin/users', {
+    method: 'GET',
+    scope: 'admin',
   });
+  return res.users || [];
 }
 
 export async function toggleUserSuspension(
   targetUser: UserProfile,
   reason: string,
 ): Promise<AccountStatus> {
-  const res = await invokeEdgeFunction<{ status: AccountStatus }>('admin-actions', {
-    action: 'toggle_user_suspension',
-    targetUid: targetUser.uid,
-    reason,
-  });
+  const res = await apiRequest<{ status: AccountStatus }>(
+    `/api/admin/users/${encodeURIComponent(targetUser.uid)}/status`,
+    {
+      method: 'POST',
+      body: { reason },
+      scope: 'admin',
+    },
+  );
   return res.status;
 }
 
-export async function verifyDuoPaymentRpcOnServer(
-  txCode: string,
-): Promise<ServerOnChainVerificationResult> {
-  const res = await invokeEdgeFunction<{ result: ServerOnChainVerificationResult }>(
-    'verify-duo-payment',
-    { action: 'verify_rpc', txCode },
-  );
-  return res.result;
-}
-
-export async function approveDuoActivationTransaction(
-  txRecord: TransactionRecord,
-  verificationNote: string,
-): Promise<ServerOnChainVerificationResult> {
-  const res = await invokeEdgeFunction<{
-    status: string;
-    rpcResult: ServerOnChainVerificationResult;
-  }>('verify-duo-payment', {
-    action: 'approve',
-    txCode: txRecord.txId,
-    note: verificationNote,
+export async function fetchAllTransactionsAdmin(): Promise<TransactionRecord[]> {
+  const res = await apiRequest<{ transactions: DbRow[] }>('/api/admin/transactions', {
+    method: 'GET',
+    scope: 'admin',
   });
-  return res.rpcResult;
+  return (res.transactions || []).map(mapTransactionRow);
 }
 
-export async function rejectDuoActivationTransaction(
-  txRecord: TransactionRecord,
-  reason: string,
-): Promise<void> {
-  await invokeEdgeFunction('verify-duo-payment', {
-    action: 'reject',
-    txCode: txRecord.txId,
-    note: reason,
+export async function fetchAllDuosAdmin(): Promise<{
+  duos: DuoRecord[];
+  distributions: DuoDistributionRecord[];
+}> {
+  const res = await apiRequest<{ duos: DbRow[]; distributions: DbRow[] }>('/api/admin/duo', {
+    method: 'GET',
+    scope: 'admin',
+  });
+  return {
+    duos: (res.duos || []).map(mapDuoRow),
+    distributions: (res.distributions || []).map(mapDuoDistributionRow),
+  };
+}
+
+export async function reconcileDuoOnChainAdmin(activationId: string): Promise<{
+  status: string;
+  verifiedOnChain?: boolean;
+  txHash?: string;
+  message?: string;
+}> {
+  return apiRequest(`/api/admin/duo/${encodeURIComponent(activationId)}/reconcile`, {
+    method: 'POST',
+    scope: 'admin',
   });
 }
 
-export async function recordCommissionPayoutHash(
-  txRecord: TransactionRecord,
-  payoutTxHash: string,
-): Promise<void> {
-  await invokeEdgeFunction('admin-actions', {
-    action: 'record_payout_hash',
-    txCode: txRecord.txId,
-    payoutTxHash: payoutTxHash.trim(),
+export async function fetchAdminMiningDashboard(): Promise<AdminMiningDashboardData> {
+  return apiRequest<AdminMiningDashboardData>('/api/admin/nft-mining', {
+    method: 'GET',
+    scope: 'admin',
+  });
+}
+
+export async function saveAdminMiningSettings(params: {
+  miningPoolAllocation?: number;
+  miningRewardAmount?: number;
+  miningDurationDays?: number;
+  miningMaxRewardPerUser?: number;
+  miningPaused?: boolean;
+  rates?: Record<string, number>;
+}): Promise<void> {
+  await apiRequest('/api/admin/nft-mining/settings', {
+    method: 'POST',
+    body: params,
+    scope: 'admin',
   });
 }
 
@@ -281,29 +294,143 @@ export async function runMiningAccrualCycle(): Promise<{
   totalTokensAccrued: number;
   skippedUnconfigured: number;
 }> {
-  return invokeEdgeFunction('admin-actions', {
-    action: 'run_mining_accrual',
+  return apiRequest('/api/admin/nft-mining/accrue', {
+    method: 'POST',
+    scope: 'admin',
   });
+}
+
+export async function fetchAllTasksAdmin(): Promise<{
+  tasks: TaskItem[];
+  submissions: TaskSubmissionItem[];
+}> {
+  const res = await apiRequest<{ tasks: DbRow[]; submissions: DbRow[] }>('/api/admin/tasks', {
+    method: 'GET',
+    scope: 'admin',
+  });
+  return {
+    tasks: (res.tasks || []).map(mapTaskRow),
+    submissions: (res.submissions || []).map(mapTaskSubmissionRow),
+  };
+}
+
+export async function createTaskAdmin(params: {
+  title: string;
+  description: string;
+  taskType: 'telegram_join' | 'link_visit' | 'social' | 'custom';
+  actionUrl: string;
+  rewardRoxen: number;
+  maxCompletions: number;
+  requiresDuo: boolean;
+  status: 'ACTIVE' | 'PAUSED';
+}): Promise<string> {
+  const res = await apiRequest<{ id: string }>('/api/admin/tasks', {
+    method: 'POST',
+    body: params,
+    scope: 'admin',
+  });
+  return res.id;
+}
+
+export async function updateTaskStatusAdmin(
+  taskId: string,
+  status: 'ACTIVE' | 'PAUSED' | 'ENDED',
+): Promise<void> {
+  await apiRequest(`/api/admin/tasks/${encodeURIComponent(taskId)}`, {
+    method: 'PATCH',
+    body: { status },
+    scope: 'admin',
+  });
+}
+
+export async function reviewTaskSubmissionAdmin(
+  submissionId: string,
+  decision: 'APPROVED' | 'REJECTED',
+  reviewNotes = '',
+): Promise<void> {
+  await apiRequest(`/api/admin/tasks/submissions/${encodeURIComponent(submissionId)}/review`, {
+    method: 'POST',
+    body: { decision, reviewNotes },
+    scope: 'admin',
+  });
+}
+
+export async function fetchAllAuditLogsAdmin(): Promise<AuditLogRecord[]> {
+  const res = await apiRequest<{ logs: DbRow[] }>('/api/admin/audit-logs', {
+    method: 'GET',
+    scope: 'admin',
+  });
+  return (res.logs || []).map(mapAuditLogRow);
+}
+
+export async function fetchAllAdmins(): Promise<AdminRecord[]> {
+  const res = await apiRequest<{ admins: DbRow[] }>('/api/admin/roles', {
+    method: 'GET',
+    scope: 'admin',
+  });
+  return (res.admins || []).map(mapAdminRoleRow);
+}
+
+export async function grantAdminRole(params: {
+  telegramId?: string;
+  memberId?: number;
+  role: AdminRole;
+}): Promise<void> {
+  await apiRequest('/api/admin/roles', {
+    method: 'POST',
+    body: params,
+    scope: 'admin',
+  });
+}
+
+export async function revokeAdminRole(targetUserId: string): Promise<void> {
+  await apiRequest(`/api/admin/roles/${encodeURIComponent(targetUserId)}`, {
+    method: 'DELETE',
+    scope: 'admin',
+  });
+}
+
+export async function fetchAllCampaignsAdmin(): Promise<AirdropCampaign[]> {
+  const res = await apiRequest<{ campaigns: DbRow[] }>('/api/admin/campaigns', {
+    method: 'GET',
+    scope: 'admin',
+  });
+  return (res.campaigns || []).map(mapCampaignRow);
 }
 
 export async function saveAirdropCampaign(
   campaign: Omit<AirdropCampaign, 'campaignId' | 'createdAt' | 'updatedAt'> & { campaignId?: string },
 ): Promise<string> {
-  const res = await invokeEdgeFunction<{ campaignId: string }>('admin-actions', {
-    action: 'save_airdrop_campaign',
-    campaign,
+  const res = await apiRequest<{ campaignId: string }>('/api/admin/campaigns', {
+    method: 'POST',
+    body: campaign,
+    scope: 'admin',
   });
   return res.campaignId;
 }
 
-export async function recalculateAirdropAllocations(
-  campaign: AirdropCampaign,
-): Promise<number> {
-  const res = await invokeEdgeFunction<{ updatedCount: number }>('admin-actions', {
-    action: 'sync_airdrop_entitlements',
-    campaignId: campaign.campaignId,
-  });
+export async function recalculateAirdropAllocations(campaign: AirdropCampaign): Promise<number> {
+  const res = await apiRequest<{ updatedCount: number }>(
+    `/api/admin/campaigns/${encodeURIComponent(campaign.campaignId)}/sync`,
+    { method: 'POST', scope: 'admin' },
+  );
   return res.updatedCount;
+}
+
+export async function fetchAllRewardPeriodsAdmin(): Promise<RewardPeriod[]> {
+  const res = await apiRequest<{ periods: DbRow[] }>('/api/admin/rewards', {
+    method: 'GET',
+    scope: 'admin',
+  });
+  return (res.periods || []).map(mapRewardPeriodRow);
+}
+
+export async function fetchPayoutsForPeriod(periodCode: string): Promise<RewardPayout[]> {
+  const res = await apiRequest<{ payouts: DbRow[] }>(
+    `/api/admin/rewards/periods/${encodeURIComponent(periodCode)}/payouts`,
+    { method: 'GET', scope: 'admin' },
+  );
+  return (res.payouts || []).map(mapRewardPayoutRow);
 }
 
 export async function createAndCalculateRewardPeriod(params: {
@@ -312,12 +439,10 @@ export async function createAndCalculateRewardPeriod(params: {
   endDate: string;
   availableDistributionAmount: number;
 }): Promise<{ periodId: string; payoutsCount: number; totalMiningTokens: number }> {
-  return invokeEdgeFunction('admin-actions', {
-    action: 'create_reward_period',
-    label: params.label,
-    startDate: params.startDate,
-    endDate: params.endDate,
-    availableDistributionAmount: params.availableDistributionAmount,
+  return apiRequest('/api/admin/rewards/periods', {
+    method: 'POST',
+    body: params,
+    scope: 'admin',
   });
 }
 
@@ -325,33 +450,12 @@ export async function approveAndDistributeRewardPeriod(params: {
   period: RewardPeriod;
   txHash: string;
 }): Promise<void> {
-  await invokeEdgeFunction('admin-actions', {
-    action: 'distribute_reward_period',
-    periodId: params.period.periodId,
-    txHash: params.txHash.trim(),
-  });
-}
-
-export async function grantAdminRole(params: {
-  uid: string;
-  email: string;
-  role: AdminRole;
-}): Promise<void> {
-  await invokeEdgeFunction('admin-actions', {
-    action: 'grant_admin_role',
-    uid: params.uid.trim(),
-    email: params.email.trim(),
-    role: params.role,
-  });
-}
-
-export async function revokeAdminRole(
-  targetUid: string,
-  targetEmail: string,
-): Promise<void> {
-  await invokeEdgeFunction('admin-actions', {
-    action: 'revoke_admin_role',
-    uid: targetUid,
-    email: targetEmail,
-  });
+  await apiRequest(
+    `/api/admin/rewards/periods/${encodeURIComponent(params.period.periodId)}/distribute`,
+    {
+      method: 'POST',
+      body: { txHash: params.txHash },
+      scope: 'admin',
+    },
+  );
 }

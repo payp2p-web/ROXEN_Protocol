@@ -2,20 +2,29 @@ import { useMemo, useState } from 'react';
 import { ArrowLeft, Check, ChevronRight, Copy, Users } from 'lucide-react';
 import { UserAvatar } from '@shared/components/RoxenMark';
 import { buildReferralUrl, collectDownstreamDescendants } from '@shared/domain';
-import type { UserProfile } from '@shared/types';
+import type { PlatformConfig, UserProfile } from '@shared/types';
 
 interface TeamViewProps {
   profile: UserProfile;
+  platformConfig?: PlatformConfig | null;
+  referralLink?: string;
   downstreamMembers: UserProfile[];
   loading: boolean;
 }
 
-export function TeamView({ profile, downstreamMembers, loading }: TeamViewProps) {
+export function TeamView({
+  profile,
+  platformConfig,
+  referralLink,
+  downstreamMembers,
+  loading,
+}: TeamViewProps) {
   const [copied, setCopied] = useState(false);
   const [drillStack, setDrillStack] = useState<UserProfile[]>([]);
 
   const activeRoot = drillStack.length > 0 ? drillStack[drillStack.length - 1] : profile;
-  const referralUrl = buildReferralUrl(profile.userId);
+  const referralUrl =
+    referralLink || buildReferralUrl(profile.userId, platformConfig?.telegramBotUsername);
 
   const memberByUid = useMemo(() => {
     const map = new Map<string, UserProfile>();
@@ -123,8 +132,8 @@ export function TeamView({ profile, downstreamMembers, loading }: TeamViewProps)
             Team &amp; Referral Network
           </h1>
           <p className="text-sm text-slate-400">
-            Direct referrals count toward NFT Mining progression as soon as they register via your
-            link. Network Level reflects tree depth and is separate from NFT Mining Level.
+            Direct referrals count toward NFT Mining progression as soon as they open ROXEN via your
+            Telegram referral link.
           </p>
         </div>
         <div className="flex items-center gap-2 bg-[#050824] border border-cyan-400/25 rounded-xl p-1.5 pl-3.5 max-w-full lg:w-[390px]">
@@ -228,7 +237,7 @@ export function TeamView({ profile, downstreamMembers, loading }: TeamViewProps)
               No Direct Partners yet for {activeRoot.displayName}.
             </p>
             <p className="text-xs text-slate-500">
-              Share your referral link so new members join permanently under User ID{' '}
+              Share your Telegram Mini App link so new members join permanently under Member ID{' '}
               <span className="font-mono">{profile.userId}</span>.
             </p>
           </div>

@@ -28,6 +28,8 @@ export function AdminUsersView({ users, onRefresh }: AdminUsersViewProps) {
     return users.filter(
       (u) =>
         String(u.userId) === q ||
+        u.telegramId.toLowerCase().includes(q) ||
+        u.telegramUsername.toLowerCase().includes(q) ||
         u.displayName.toLowerCase().includes(q) ||
         u.defaultUsername.toLowerCase().includes(q) ||
         u.walletAddress.toLowerCase().includes(q) ||
@@ -66,8 +68,8 @@ export function AdminUsersView({ users, onRefresh }: AdminUsersViewProps) {
             Users &amp; Referral Networks
           </h1>
           <p className="text-sm text-slate-400">
-            Search members by permanent serial User ID, display name, default username, or wallet
-            address.
+            Search members by permanent serial Member ID, Telegram ID, @handle, display name, or
+            TON wallet address.
           </p>
         </div>
         <div className="relative w-full sm:w-80">
@@ -76,7 +78,7 @@ export function AdminUsersView({ users, onRefresh }: AdminUsersViewProps) {
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search ID, name, or TON wallet (UQ.../EQ...)..."
+            placeholder="Search ID, Telegram ID, @handle, or TON wallet..."
             className="w-full min-h-[42px] pl-10 pr-4 rounded-xl bg-[#050824] border border-cyan-400/25 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-300"
           />
         </div>
@@ -124,7 +126,9 @@ export function AdminUsersView({ users, onRefresh }: AdminUsersViewProps) {
                         />
                         <div>
                           <p className="font-medium text-white">{u.displayName}</p>
-                          <p className="text-xs font-mono text-slate-500">{u.defaultUsername}</p>
+                          <p className="text-xs font-mono text-slate-500">
+                            {u.telegramUsername ? `@${u.telegramUsername} · ` : ''}TG {u.telegramId}
+                          </p>
                         </div>
                       </div>
                     </td>
@@ -195,7 +199,9 @@ export function AdminUsersView({ users, onRefresh }: AdminUsersViewProps) {
                   {selectedUser.displayName} · ID {selectedUser.userId}
                 </h2>
                 <p className="text-xs font-mono text-slate-400">
-                  UID: {selectedUser.uid} · Joined {formatTimestamp(selectedUser.createdAt)}
+                  TG: {selectedUser.telegramId}
+                  {selectedUser.telegramUsername ? ` (@${selectedUser.telegramUsername})` : ''} · Joined{' '}
+                  {formatTimestamp(selectedUser.createdAt)}
                 </p>
               </div>
             </div>

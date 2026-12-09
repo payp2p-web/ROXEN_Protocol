@@ -1,6 +1,6 @@
 {
   "name": "ROXEN",
-  "description": "Mobile-first Web3 referral, NFT mining, DUO activation, and 30-day GRAM reward platform with separate User and Admin websites backed by Supabase.",
+  "description": "Mobile-first TON & Telegram Mini App referral, NFT mining, DUO activation, and task reward platform powered by Cloudflare Workers and D1.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

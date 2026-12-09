@@ -3,8 +3,8 @@ build/
 dist/
 dist-user/
 dist-admin/
-firebase-functions/lib/
-firebase-functions/node_modules/
+.wrangler/
+.roxen-local/
 coverage/
 .DS_Store
 *.log

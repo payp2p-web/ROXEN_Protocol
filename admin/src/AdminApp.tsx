@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { User } from '@supabase/supabase-js';
 import {
   Coins,
   Crown,
   FileText,
   LayoutDashboard,
+  ListChecks,
   LogOut,
   Menu,
   Pickaxe,
@@ -15,32 +15,42 @@ import {
   X,
 } from 'lucide-react';
 import { RoxenMark } from '@shared/components/RoxenMark';
-import { SupabaseSetupScreen } from '@shared/components/SupabaseSetupScreen';
 import { formatTimestamp } from '@shared/domain';
 import {
-  checkIsAuthorizedAdmin,
+  type AdminMiningDashboardData,
+  bootstrapSuperAdmin,
+  checkCurrentAdminSession,
+  fetchAdminBootstrapStatus,
+  fetchAdminMiningDashboard,
   fetchAdminSettingsBundle,
   fetchAllAdmins,
   fetchAllAuditLogsAdmin,
   fetchAllCampaignsAdmin,
   fetchAllDuosAdmin,
   fetchAllRewardPeriodsAdmin,
+  fetchAllTasksAdmin,
   fetchAllTransactionsAdmin,
   fetchAllUsersAdmin,
+  loginAdminWithBotCode,
+  loginAdminWithTelegramInitData,
+  logoutAdminSession,
 } from '@shared/services/adminService';
-import { isSupabaseConfigured, supabase } from '@shared/supabase';
-import type {
-  AdminRecord,
+import { getTelegramInitData, initTelegramMiniApp } from '@shared/telegram';
+import {
+  type AdminRecord,
   AdminRole,
-  AirdropCampaign,
-  AuditLogRecord,
-  DuoRecord,
-  MiningRatesConfig,
-  PlatformConfig,
-  RewardPeriod,
-  RewardPoolConfig,
-  TransactionRecord,
-  UserProfile,
+  type AirdropCampaign,
+  type AuditLogRecord,
+  type DuoDistributionRecord,
+  type DuoRecord,
+  type MiningRatesConfig,
+  type PlatformConfig,
+  type RewardPeriod,
+  type RewardPoolConfig,
+  type TaskItem,
+  type TaskSubmissionItem,
+  type TransactionRecord,
+  type UserProfile,
 } from '@shared/types';
 import { AdminLedgerView } from './components/AdminLedgerView';
 import { AdminLoginScreen } from './components/AdminLoginScreen';
@@ -48,34 +58,37 @@ import { AdminMiningAirdropView } from './components/AdminMiningAirdropView';
 import { AdminOverview } from './components/AdminOverview';
 import { AdminRewardsView } from './components/AdminRewardsView';
 import { AdminSettingsView } from './components/AdminSettingsView';
+import { AdminTasksView } from './components/AdminTasksView';
 import { AdminUsersView } from './components/AdminUsersView';
 
-type AdminSection = 'overview' | 'users' | 'ledger' | 'mining' | 'rewards' | 'settings' | 'audit';
+type AdminSection =
+  | 'overview'
+  | 'users'
+  | 'ledger'
+  | 'mining'
+  | 'tasks'
+  | 'rewards'
+  | 'settings'
+  | 'audit';
 
 const SIDEBAR_ITEMS: Array<{ id: AdminSection; label: string; icon: typeof LayoutDashboard }> = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'users', label: 'Users & Referrals', icon: Users },
   { id: 'ledger', label: 'Transactions & DUO', icon: ReceiptText },
   { id: 'mining', label: 'Mining & Airdrops', icon: Pickaxe },
+  { id: 'tasks', label: 'Task Rewards', icon: ListChecks },
   { id: 'rewards', label: '30-Day Rewards', icon: Coins },
   { id: 'settings', label: 'Settings & Roles', icon: Settings },
   { id: 'audit', label: 'Activity Logs', icon: FileText },
 ];
 
 export function AdminApp() {
-  if (!isSupabaseConfigured || !supabase) {
-    return <SupabaseSetupScreen scopeLabel="Admin Website" />;
-  }
-
-  return <ConfiguredAdminApp />;
-}
-
-function ConfiguredAdminApp() {
-  const client = supabase!;
   const [authReady, setAuthReady] = useState(false);
-  const [authUser, setAuthUser] = useState<User | null>(null);
-  const [checkingRole, setCheckingRole] = useState(false);
+  const [adminUser, setAdminUser] = useState<UserProfile | null>(null);
   const [authorizedRole, setAuthorizedRole] = useState<AdminRole | null>(null);
+  const [accessDenied, setAccessDenied] = useState(false);
+  const [bootstrapAvailable, setBootstrapAvailable] = useState(false);
+  const [botUsername, setBotUsername] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
@@ -86,57 +99,84 @@ function ConfiguredAdminApp() {
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [transactions, setTransactions] = useState<TransactionRecord[]>([]);
   const [duos, setDuos] = useState<DuoRecord[]>([]);
+  const [duoDistributions, setDuoDistributions] = useState<DuoDistributionRecord[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
   const [admins, setAdmins] = useState<AdminRecord[]>([]);
   const [platformConfig, setPlatformConfig] = useState<PlatformConfig | null>(null);
   const [miningRates, setMiningRates] = useState<MiningRatesConfig | null>(null);
   const [rewardPool, setRewardPool] = useState<RewardPoolConfig | null>(null);
+  const [miningDashboard, setMiningDashboard] = useState<AdminMiningDashboardData | null>(null);
+  const [tasks, setTasks] = useState<TaskItem[]>([]);
+  const [taskSubmissions, setTaskSubmissions] = useState<TaskSubmissionItem[]>([]);
   const [campaigns, setCampaigns] = useState<AirdropCampaign[]>([]);
   const [rewardPeriods, setRewardPeriods] = useState<RewardPeriod[]>([]);
 
-  const verifyUserRole = useCallback(async (user: User | null) => {
-    setAuthUser(user);
-    setAuthReady(true);
-    if (!user) {
-      setAuthorizedRole(null);
-      setCheckingRole(false);
-      return;
-    }
-    setCheckingRole(true);
-    const res = await checkIsAuthorizedAdmin();
-    setAuthorizedRole(res.authorized ? res.role : null);
-    setCheckingRole(false);
-  }, []);
+  const telegramInitData = getTelegramInitData();
 
   useEffect(() => {
+    initTelegramMiniApp();
     let mounted = true;
-    void client.auth.getSession().then(({ data }) => {
-      if (mounted) {
-        void verifyUserRole(data.session?.user ?? null);
+
+    async function bootstrapAuth() {
+      try {
+        const [boot, existingSession] = await Promise.all([
+          fetchAdminBootstrapStatus().catch(() => ({
+            bootstrapAvailable: false,
+            locked: true,
+            botUsername: '',
+          })),
+          checkCurrentAdminSession(),
+        ]);
+
+        if (!mounted) return;
+        setBootstrapAvailable(boot.bootstrapAvailable);
+        setBotUsername(boot.botUsername);
+
+        if (existingSession) {
+          setAdminUser(existingSession.user);
+          setAuthorizedRole(existingSession.role);
+          setAuthReady(true);
+          return;
+        }
+
+        const initData = getTelegramInitData();
+        if (initData) {
+          try {
+            const tgSession = await loginAdminWithTelegramInitData(initData);
+            if (!mounted) return;
+            setAdminUser(tgSession.user);
+            setAuthorizedRole(tgSession.role);
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : '';
+            if (msg.toLowerCase().includes('not registered') || msg.toLowerCase().includes('authorized')) {
+              setAccessDenied(true);
+            }
+          }
+        }
+      } finally {
+        if (mounted) setAuthReady(true);
       }
-    });
+    }
 
-    const { data: sub } = client.auth.onAuthStateChange((_event, session) => {
-      void verifyUserRole(session?.user ?? null);
-    });
-
+    void bootstrapAuth();
     return () => {
       mounted = false;
-      sub.subscription.unsubscribe();
     };
-  }, [client, verifyUserRole]);
+  }, []);
 
   const loadAdminData = useCallback(async () => {
-    if (!authUser || !authorizedRole) return;
+    if (!adminUser || !authorizedRole) return;
     setRefreshing(true);
     try {
       const [
         allUsers,
         allTxs,
-        allDuos,
+        duoBundle,
         allLogs,
         allAdmins,
         settingsBundle,
+        miningBundle,
+        taskBundle,
         allCampaigns,
         allPeriods,
       ] = await Promise.all([
@@ -146,24 +186,30 @@ function ConfiguredAdminApp() {
         fetchAllAuditLogsAdmin(),
         fetchAllAdmins(),
         fetchAdminSettingsBundle(),
+        fetchAdminMiningDashboard(),
+        fetchAllTasksAdmin(),
         fetchAllCampaignsAdmin(),
         fetchAllRewardPeriodsAdmin(),
       ]);
 
       setUsers(allUsers);
       setTransactions(allTxs);
-      setDuos(allDuos);
+      setDuos(duoBundle.duos);
+      setDuoDistributions(duoBundle.distributions);
       setAuditLogs(allLogs);
       setAdmins(allAdmins);
       setPlatformConfig(settingsBundle.platformConfig);
       setMiningRates(settingsBundle.miningRates);
       setRewardPool(settingsBundle.rewardPool);
+      setMiningDashboard(miningBundle);
+      setTasks(taskBundle.tasks);
+      setTaskSubmissions(taskBundle.submissions);
       setCampaigns(allCampaigns);
       setRewardPeriods(allPeriods);
     } finally {
       setRefreshing(false);
     }
-  }, [authUser, authorizedRole]);
+  }, [adminUser, authorizedRole]);
 
   useEffect(() => {
     if (authorizedRole) {
@@ -171,100 +217,115 @@ function ConfiguredAdminApp() {
     }
   }, [authorizedRole, loadAdminData]);
 
-  // Supabase Realtime updates for admin operations
+  // Lightweight polling while DUO activations are pending on-chain
   useEffect(() => {
     if (!authorizedRole) return;
-    const channel = client
-      .channel('roxen-admin-live')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, () => {
-        void fetchAllUsersAdmin().then(setUsers).catch(() => undefined);
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'duos' }, () => {
-        void fetchAllDuosAdmin().then(setDuos).catch(() => undefined);
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'transactions' }, () => {
-        void fetchAllTransactionsAdmin().then(setTransactions).catch(() => undefined);
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'activity_logs' }, () => {
-        void fetchAllAuditLogsAdmin().then(setAuditLogs).catch(() => undefined);
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'app_settings' }, () => {
-        void fetchAdminSettingsBundle()
-          .then((b) => {
-            setPlatformConfig(b.platformConfig);
-            setMiningRates(b.miningRates);
-            setRewardPool(b.rewardPool);
-          })
-          .catch(() => undefined);
-      })
-      .subscribe();
+    const hasPendingDuo = duos.some((d) => d.status === 'PENDING');
+    if (!hasPendingDuo) return;
+    const timer = window.setInterval(() => {
+      void loadAdminData();
+    }, 10_000);
+    return () => window.clearInterval(timer);
+  }, [authorizedRole, duos, loadAdminData]);
 
-    return () => {
-      void client.removeChannel(channel);
-    };
-  }, [client, authorizedRole]);
-
-  const handleEmailSignIn = async (email: string, password: string) => {
+  const handleTelegramSignIn = async () => {
     setAuthError(null);
+    setAccessDenied(false);
     setAuthBusy(true);
     try {
-      const { error } = await client.auth.signInWithPassword({ email, password });
-      if (error) throw new Error(error.message);
+      const initData = getTelegramInitData();
+      if (!initData) {
+        throw new Error('Open this Admin Console inside Telegram Mini App or use a Bot Code.');
+      }
+      const res = await loginAdminWithTelegramInitData(initData);
+      setAdminUser(res.user);
+      setAuthorizedRole(res.role);
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Unable to sign in.');
+      setAuthError(err instanceof Error ? err.message : 'Unable to authenticate via Telegram.');
     } finally {
       setAuthBusy(false);
     }
   };
 
-  const handleGoogleSignIn = async () => {
+  const handleBotCodeSignIn = async (telegramId: string, code: string) => {
     setAuthError(null);
+    setAccessDenied(false);
     setAuthBusy(true);
     try {
-      const { error } = await client.auth.signInWithOAuth({
-        provider: 'google',
-        options: {
-          redirectTo: window.location.href,
-        },
-      });
-      if (error) throw new Error(error.message);
+      const res = await loginAdminWithBotCode({ telegramId, code });
+      setAdminUser(res.user);
+      setAuthorizedRole(res.role);
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Unable to start Google OAuth sign-in.');
+      setAuthError(err instanceof Error ? err.message : 'Invalid or expired Telegram Bot code.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleBootstrapSuperAdmin = async (params: {
+    bootstrapSecret: string;
+    telegramId?: string;
+    displayName?: string;
+  }) => {
+    setAuthError(null);
+    setAccessDenied(false);
+    setAuthBusy(true);
+    try {
+      const res = await bootstrapSuperAdmin({
+        ...params,
+        initData: getTelegramInitData() || undefined,
+      });
+      setBootstrapAvailable(false);
+      setAdminUser(res.user);
+      setAuthorizedRole(res.role);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Super Admin bootstrap failed.');
+    } finally {
       setAuthBusy(false);
     }
   };
 
   const handleSignOut = async () => {
-    await client.auth.signOut();
+    await logoutAdminSession();
+    setAdminUser(null);
     setAuthorizedRole(null);
+    setAccessDenied(false);
     setSection('overview');
   };
 
-  if (!authReady || checkingRole) {
+  if (!authReady) {
     return (
       <div className="min-h-dvh flex flex-col items-center justify-center gap-3 text-cyan-200/80">
         <RoxenMark logoUrl={platformConfig?.logoUrl} size={44} />
-        <p className="text-sm">Verifying administrator authorization...</p>
+        <p className="text-sm">Verifying administrator session...</p>
       </div>
     );
   }
 
-  if (!authUser || !authorizedRole) {
+  if (!adminUser || !authorizedRole) {
     return (
       <AdminLoginScreen
-        authUser={authUser}
-        accessDenied={Boolean(authUser && !authorizedRole)}
+        bootstrapAvailable={bootstrapAvailable}
+        hasTelegramInitData={Boolean(telegramInitData)}
+        accessDenied={accessDenied}
         busy={authBusy}
         error={authError}
         logoUrl={platformConfig?.logoUrl}
-        onEmailSignIn={handleEmailSignIn}
-        onGoogleSignIn={handleGoogleSignIn}
+        botUsername={botUsername}
+        onTelegramSignIn={handleTelegramSignIn}
+        onBotCodeSignIn={handleBotCodeSignIn}
+        onBootstrapSuperAdmin={handleBootstrapSuperAdmin}
         onSignOut={handleSignOut}
       />
     );
   }
 
-  const actor = { uid: authUser.id, email: authUser.email || '' };
+  const actor = {
+    uid: adminUser.uid,
+    telegramId: adminUser.telegramId,
+    memberId: adminUser.userId,
+    role: authorizedRole,
+  };
   const activeItem = SIDEBAR_ITEMS.find((i) => i.id === section)!;
 
   return (
@@ -302,12 +363,17 @@ function ConfiguredAdminApp() {
 
         <div className="p-4 border-t border-cyan-400/15 space-y-3">
           <div className="min-w-0 space-y-0.5">
-            <p className="text-xs font-medium text-white truncate">{authUser.email}</p>
+            <p className="text-xs font-medium text-white truncate">
+              {adminUser.displayName} · #{adminUser.userId}
+            </p>
+            <p className="text-[11px] font-mono text-slate-400 truncate">
+              TG {adminUser.telegramId}
+            </p>
             <p className="text-[11px] font-mono inline-flex items-center gap-1.5 text-[#00F0FF]">
-              {authorizedRole === 'SUPER_ADMIN' && (
+              {authorizedRole === AdminRole.SUPER_ADMIN && (
                 <Crown className="w-3.5 h-3.5 text-[#FFD43B] fill-[#FFD43B] shrink-0" />
               )}
-              <span className={authorizedRole === 'SUPER_ADMIN' ? 'text-[#FFD43B]' : ''}>
+              <span className={authorizedRole === AdminRole.SUPER_ADMIN ? 'text-[#FFD43B]' : ''}>
                 {authorizedRole}
               </span>
             </p>
@@ -426,6 +492,7 @@ function ConfiguredAdminApp() {
             <AdminLedgerView
               transactions={transactions}
               duos={duos}
+              duoDistributions={duoDistributions}
               platformConfig={platformConfig}
               onRefresh={loadAdminData}
             />
@@ -434,7 +501,15 @@ function ConfiguredAdminApp() {
             <AdminMiningAirdropView
               platformConfig={platformConfig}
               miningRates={miningRates}
+              miningDashboard={miningDashboard}
               campaigns={campaigns}
+              onRefresh={loadAdminData}
+            />
+          )}
+          {section === 'tasks' && (
+            <AdminTasksView
+              tasks={tasks}
+              submissions={taskSubmissions}
               onRefresh={loadAdminData}
             />
           )}
@@ -461,8 +536,7 @@ function ConfiguredAdminApp() {
                   Immutable Activity Logs
                 </h1>
                 <p className="text-sm text-slate-400">
-                  Append-only administrative security record. Cannot be edited or deleted even by
-                  administrators.
+                  Append-only administrative security record stored in Cloudflare D1.
                 </p>
               </div>
               <div className="roxen-glass rounded-2xl overflow-hidden">

@@ -1,37 +1,65 @@
 import { useState } from 'react';
-import type { User } from '@supabase/supabase-js';
-import { ArrowRight, Crown, Lock, LogOut, Mail, ShieldAlert } from 'lucide-react';
+import { ArrowRight, Crown, KeyRound, LogOut, ShieldAlert, ShieldCheck, Smartphone } from 'lucide-react';
 import { RoxenMark } from '@shared/components/RoxenMark';
 
 interface AdminLoginScreenProps {
-  authUser: User | null;
+  bootstrapAvailable: boolean;
+  hasTelegramInitData: boolean;
   accessDenied: boolean;
+  deniedIdentity?: string;
   busy: boolean;
   error: string | null;
   logoUrl?: string;
-  onEmailSignIn: (email: string, password: string) => Promise<void>;
-  onGoogleSignIn: () => Promise<void>;
+  botUsername?: string;
+  onTelegramSignIn: () => Promise<void>;
+  onBotCodeSignIn: (telegramId: string, code: string) => Promise<void>;
+  onBootstrapSuperAdmin: (params: {
+    bootstrapSecret: string;
+    telegramId?: string;
+    displayName?: string;
+  }) => Promise<void>;
   onSignOut: () => Promise<void>;
 }
 
 export function AdminLoginScreen({
-  authUser,
+  bootstrapAvailable,
+  hasTelegramInitData,
   accessDenied,
+  deniedIdentity,
   busy,
   error,
   logoUrl,
-  onEmailSignIn,
-  onGoogleSignIn,
+  botUsername,
+  onTelegramSignIn,
+  onBotCodeSignIn,
+  onBootstrapSuperAdmin,
   onSignOut,
 }: AdminLoginScreenProps) {
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
+  const [telegramId, setTelegramId] = useState('');
+  const [botCode, setBotCode] = useState('');
 
-  const handlePasswordSubmit = async (e: React.FormEvent) => {
+  const [bootstrapSecret, setBootstrapSecret] = useState('');
+  const [bootstrapTgId, setBootstrapTgId] = useState('');
+  const [bootstrapName, setBootstrapName] = useState('Super Admin');
+
+  const handleBotCodeSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!email.trim() || !password) return;
-    await onEmailSignIn(email.trim(), password);
+    if (!telegramId.trim() || !botCode.trim()) return;
+    await onBotCodeSignIn(telegramId.trim(), botCode.trim());
   };
+
+  const handleBootstrapSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!bootstrapSecret.trim()) return;
+    await onBootstrapSuperAdmin({
+      bootstrapSecret: bootstrapSecret.trim(),
+      telegramId: bootstrapTgId.trim() || undefined,
+      displayName: bootstrapName.trim() || 'Super Admin',
+    });
+  };
+
+  const inputClass =
+    'w-full min-h-[44px] px-3.5 rounded-xl bg-[#050824] border border-cyan-400/25 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-300';
 
   return (
     <div className="min-h-dvh flex items-center justify-center p-6 text-[#F4F6FF]">
@@ -43,7 +71,7 @@ export function AdminLoginScreen({
               <p className="font-display text-lg font-bold text-white leading-tight">
                 ROXEN Admin
               </p>
-              <p className="text-xs text-cyan-200/75">admin.roxen.com · Restricted Console</p>
+              <p className="text-xs text-cyan-200/75">Cloudflare D1 · Restricted Console</p>
             </div>
           </div>
           <div className="roxen-crown-ring w-10 h-10 rounded-full flex items-center justify-center shrink-0">
@@ -51,17 +79,17 @@ export function AdminLoginScreen({
           </div>
         </div>
 
-        <div className="border-t border-cyan-400/20 pt-5 space-y-4">
-          {accessDenied && authUser ? (
+        <div className="border-t border-cyan-400/20 pt-5 space-y-5">
+          {accessDenied ? (
             <>
               <div className="flex items-start gap-3 rounded-xl border border-rose-500/35 bg-rose-950/35 p-4 text-rose-200">
                 <ShieldAlert className="w-5 h-5 shrink-0 mt-0.5" />
                 <div className="space-y-1 text-sm">
-                  <p className="font-semibold text-white">Unauthorized Account</p>
+                  <p className="font-semibold text-white">Unauthorized Telegram Account</p>
                   <p className="text-xs text-rose-200/90 leading-relaxed">
-                    <span className="font-mono">{authUser.email || authUser.id}</span> is not listed
-                    in the authorized <span className="font-mono">admin_roles</span> registry.
-                    Supabase Row Level Security blocks all administrative reads and writes.
+                    {deniedIdentity ? `${deniedIdentity} is` : 'This Telegram account is'} not
+                    listed in <span className="font-mono">admin_roles</span>. Only accounts
+                    authorized by a Super Admin may access administrative endpoints.
                   </p>
                 </div>
               </div>
@@ -71,7 +99,7 @@ export function AdminLoginScreen({
                 className="w-full min-h-[46px] px-4 rounded-full border border-cyan-400/30 hover:border-cyan-300/60 text-sm font-medium text-white flex items-center justify-center gap-2 cursor-pointer"
               >
                 <LogOut className="w-4 h-4" />
-                Sign Out
+                Clear Session
               </button>
             </>
           ) : (
@@ -81,8 +109,9 @@ export function AdminLoginScreen({
                   Administrator Sign In
                 </h1>
                 <p className="text-sm text-indigo-200/80 leading-relaxed">
-                  Authenticate with an authorized owner or administrator account via Email/Password
-                  or Google OAuth. Role permissions are verified by Supabase RLS on every request.
+                  Sign in directly inside Telegram Mini App or enter a one-time code issued by
+                  {botUsername ? ` @${botUsername.replace(/^@/, '')}` : ' your ROXEN Telegram Bot'}{' '}
+                  via <span className="font-mono text-cyan-200">/admin_login</span>.
                 </p>
               </div>
 
@@ -92,62 +121,110 @@ export function AdminLoginScreen({
                 </div>
               )}
 
-              <form onSubmit={(e) => void handlePasswordSubmit(e)} className="space-y-3">
+              {hasTelegramInitData && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void onTelegramSignIn()}
+                  className="roxen-btn-cyan w-full min-h-[46px] px-5 py-2.5 rounded-full text-sm font-semibold text-white flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
+                >
+                  <Smartphone className="w-4 h-4" />
+                  <span>{busy ? 'Verifying Telegram...' : 'Sign In via Telegram Mini App'}</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              )}
+
+              <form onSubmit={(e) => void handleBotCodeSubmit(e)} className="space-y-3">
                 <div>
-                  <label htmlFor="admin-email" className="block text-xs text-slate-300 mb-1">
-                    Admin Email
+                  <label htmlFor="admin-tg-id" className="block text-xs text-slate-300 mb-1">
+                    Telegram Numeric User ID
                   </label>
                   <input
-                    id="admin-email"
-                    type="email"
+                    id="admin-tg-id"
+                    type="text"
+                    inputMode="numeric"
                     required
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="admin@roxen.com"
-                    className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#050824] border border-cyan-400/25 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-300"
+                    value={telegramId}
+                    onChange={(e) => setTelegramId(e.target.value)}
+                    placeholder="e.g. 581290441"
+                    className={`${inputClass} font-mono`}
                   />
                 </div>
                 <div>
-                  <label htmlFor="admin-password" className="block text-xs text-slate-300 mb-1">
-                    Password
+                  <label htmlFor="admin-bot-code" className="block text-xs text-slate-300 mb-1">
+                    One-Time Telegram Bot Code
                   </label>
                   <input
-                    id="admin-password"
-                    type="password"
+                    id="admin-bot-code"
+                    type="text"
                     required
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Enter admin password"
-                    className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#050824] border border-cyan-400/25 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-300"
+                    value={botCode}
+                    onChange={(e) => setBotCode(e.target.value.toUpperCase())}
+                    placeholder="Code from /admin_login"
+                    className={`${inputClass} font-mono tracking-wider`}
                   />
                 </div>
                 <button
                   type="submit"
                   disabled={busy}
-                  className="roxen-btn-cyan w-full min-h-[46px] px-5 py-2.5 rounded-full text-sm font-semibold text-white flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
+                  className="roxen-primary-btn w-full min-h-[46px] px-5 py-2.5 rounded-full text-sm font-semibold text-white flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
                 >
-                  <Mail className="w-4 h-4" />
-                  <span>{busy ? 'Signing in...' : 'Sign In with Email'}</span>
+                  <KeyRound className="w-4 h-4" />
+                  <span>{busy ? 'Verifying code...' : 'Sign In with Bot Code'}</span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
               </form>
 
-              <div className="flex items-center gap-3 text-xs text-indigo-200/50">
-                <span className="flex-1 h-px bg-cyan-400/20" />
-                <span>OR</span>
-                <span className="flex-1 h-px bg-cyan-400/20" />
-              </div>
-
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void onGoogleSignIn()}
-                className="roxen-btn-magenta w-full min-h-[46px] px-5 py-2.5 rounded-full text-sm font-semibold text-white flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
-              >
-                <Lock className="w-4 h-4" />
-                <span>{busy ? 'Verifying credentials...' : 'Sign In with Google'}</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
+              {bootstrapAvailable && (
+                <form
+                  onSubmit={(e) => void handleBootstrapSubmit(e)}
+                  className="rounded-2xl border border-amber-400/30 bg-amber-950/20 p-4 space-y-3"
+                >
+                  <div className="flex items-center gap-2 text-xs font-semibold text-amber-200">
+                    <ShieldCheck className="w-4 h-4 text-[#FFD43B]" />
+                    One-Time Initial Super Admin Setup
+                  </div>
+                  <p className="text-xs text-amber-100/80 leading-relaxed">
+                    No Super Admin exists yet. Enter your Cloudflare Worker{' '}
+                    <span className="font-mono">ADMIN_BOOTSTRAP_SECRET</span> to bind the first
+                    Super Admin and permanently lock setup.
+                  </p>
+                  <input
+                    type="password"
+                    required
+                    value={bootstrapSecret}
+                    onChange={(e) => setBootstrapSecret(e.target.value)}
+                    placeholder="ADMIN_BOOTSTRAP_SECRET"
+                    className={`${inputClass} font-mono text-xs`}
+                  />
+                  {!hasTelegramInitData && (
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      required
+                      value={bootstrapTgId}
+                      onChange={(e) => setBootstrapTgId(e.target.value)}
+                      placeholder="Your Telegram Numeric User ID"
+                      className={`${inputClass} font-mono text-xs`}
+                    />
+                  )}
+                  <input
+                    type="text"
+                    value={bootstrapName}
+                    onChange={(e) => setBootstrapName(e.target.value)}
+                    placeholder="Super Admin Display Name"
+                    className={`${inputClass} text-xs`}
+                  />
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="roxen-btn-magenta w-full min-h-[42px] px-4 rounded-full text-xs font-semibold text-white flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
+                  >
+                    <Crown className="w-3.5 h-3.5" />
+                    <span>{busy ? 'Activating Super Admin...' : 'Initialize Super Admin'}</span>
+                  </button>
+                </form>
+              )}
             </>
           )}
         </div>

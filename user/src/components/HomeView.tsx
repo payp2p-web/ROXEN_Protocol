@@ -11,18 +11,22 @@ import {
   EyeOff,
   Gift,
   Link2,
+  Loader2,
   Pickaxe,
+  RefreshCw,
   Settings,
   ShieldCheck,
   User as UserIcon,
   Users,
   Wallet,
 } from 'lucide-react';
-import { sendDuoActivationTransaction } from '@shared/blockchain';
+import {
+  connectTonWallet,
+  sendDuoActivationTransaction,
+} from '@shared/blockchain';
 import { UserAvatar } from '@shared/components/RoxenMark';
 import {
   buildExplorerTxUrl,
-  buildReferralUrl,
   DUO_ACTIVATION_PRICE,
   formatTimestamp,
   formatTokenAmount,
@@ -34,7 +38,12 @@ import {
   shortenAddress,
   shortenHash,
 } from '@shared/domain';
-import { submitPendingDuoActivation } from '@shared/services/userService';
+import {
+  bindVerifiedWallet,
+  confirmDuoActivationOnChain,
+  createDuoActivationIntent,
+  fetchDuoActivationStatus,
+} from '@shared/services/userService';
 import {
   type AirdropCampaign,
   DuoStatus,
@@ -51,6 +60,7 @@ interface HomeViewProps {
   miningRates: MiningRatesConfig | null;
   transactions: TransactionRecord[];
   activeCampaigns: AirdropCampaign[];
+  referralLink: string;
   onNavigate: (tab: 'home' | 'team' | 'mining' | 'profile') => void;
   onRefresh: () => Promise<void>;
 }
@@ -94,11 +104,8 @@ function NeonCrystalArtwork() {
         </linearGradient>
       </defs>
 
-      {/* Ambient Back Glow */}
       <ellipse cx="90" cy="72" rx="60" ry="38" fill="#00D4FF" fillOpacity="0.16" />
       <ellipse cx="82" cy="74" rx="46" ry="26" fill="#E92CFF" fillOpacity="0.16" />
-
-      {/* Orbiting Neon Rings */}
       <ellipse
         cx="90"
         cy="76"
@@ -129,20 +136,14 @@ function NeonCrystalArtwork() {
         strokeWidth="1"
         strokeOpacity="0.55"
       />
-
-      {/* Faceted Diamond / Crystal */}
       <polygon points="90,12 46,72 90,72" fill="url(#crystalLeft)" />
       <polygon points="90,12 134,72 90,72" fill="url(#crystalRight)" />
       <polygon points="46,72 90,128 90,72" fill="url(#crystalBottomLeft)" />
       <polygon points="134,72 90,128 90,72" fill="url(#crystalBottomRight)" />
-
-      {/* Inner Luminous Facets */}
       <polygon points="90,26 62,72 90,72" fill="#FFFFFF" fillOpacity="0.24" />
       <polygon points="90,26 118,72 90,72" fill="#00F5FF" fillOpacity="0.28" />
       <polygon points="62,72 90,112 90,72" fill="#FF3BFF" fillOpacity="0.22" />
       <polygon points="118,72 90,112 90,72" fill="#00C8FF" fillOpacity="0.24" />
-
-      {/* Crisp Crystal Edge Highlights */}
       <polygon
         points="90,12 134,72 90,128 46,72"
         stroke="#E0F9FF"
@@ -151,8 +152,6 @@ function NeonCrystalArtwork() {
       />
       <line x1="90" y1="12" x2="90" y2="128" stroke="#FFFFFF" strokeWidth="1.4" strokeOpacity="0.85" />
       <line x1="46" y1="72" x2="134" y2="72" stroke="#A5F3FC" strokeWidth="1.3" strokeOpacity="0.8" />
-
-      {/* Sparkle Stars */}
       <circle cx="28" cy="40" r="1.8" fill="#FF8AFF" />
       <circle cx="152" cy="36" r="2" fill="#00F5FF" />
       <circle cx="145" cy="108" r="1.5" fill="#7DD3FC" />
@@ -182,32 +181,20 @@ function ReferralNetworkArtwork() {
           <stop offset="100%" stopColor="#00F0FF" />
         </linearGradient>
       </defs>
-
-      {/* Orbital Base Rings */}
       <ellipse cx="66" cy="76" rx="54" ry="22" stroke="url(#ringGlow)" strokeWidth="1.5" strokeOpacity="0.7" />
       <ellipse cx="66" cy="78" rx="40" ry="15" stroke="#00F0FF" strokeWidth="1.1" strokeOpacity="0.55" />
       <ellipse cx="66" cy="60" rx="48" ry="30" fill="#8B2CFF" fillOpacity="0.14" />
-
-      {/* Network Connection Lines */}
       <line x1="66" y1="30" x2="28" y2="54" stroke="#7DF9FF" strokeWidth="1.5" strokeOpacity="0.85" />
       <line x1="66" y1="30" x2="104" y2="54" stroke="#7DF9FF" strokeWidth="1.5" strokeOpacity="0.85" />
       <line x1="28" y1="54" x2="66" y2="78" stroke="#E879F9" strokeWidth="1.5" strokeOpacity="0.85" />
       <line x1="104" y1="54" x2="66" y2="78" stroke="#00E5FF" strokeWidth="1.5" strokeOpacity="0.85" />
       <line x1="28" y1="54" x2="104" y2="54" stroke="#A78BFA" strokeWidth="1" strokeDasharray="3 3" strokeOpacity="0.65" />
-
-      {/* Top Avatar Node */}
       <circle cx="66" cy="22" r="8" fill="url(#nodeCyan)" />
       <path d="M52 40 C52 33 58 29 66 29 C74 29 80 33 80 40 Z" fill="url(#nodeCyan)" />
-
-      {/* Left Avatar Node */}
       <circle cx="28" cy="48" r="6" fill="url(#nodeCyan)" />
       <path d="M18 62 C18 57 22 54 28 54 C34 54 38 57 38 62 Z" fill="url(#nodeCyan)" />
-
-      {/* Right Avatar Node */}
       <circle cx="104" cy="48" r="6" fill="url(#nodeCyan)" />
       <path d="M94 62 C94 57 98 54 104 54 C110 54 114 57 114 62 Z" fill="url(#nodeCyan)" />
-
-      {/* Front Center Avatar Node */}
       <circle cx="66" cy="70" r="8.5" fill="url(#nodeCyan)" stroke="#FFFFFF" strokeWidth="0.9" />
       <path
         d="M50 91 C50 83 57 78 66 78 C75 78 82 83 82 91 Z"
@@ -215,8 +202,6 @@ function ReferralNetworkArtwork() {
         stroke="#E0FBFF"
         strokeWidth="0.9"
       />
-
-      {/* Sparkles */}
       <circle cx="18" cy="30" r="1.4" fill="#FF70FF" />
       <circle cx="114" cy="28" r="1.6" fill="#00F5FF" />
       <circle cx="96" cy="96" r="1.3" fill="#7DD3FC" />
@@ -230,35 +215,67 @@ export function HomeView({
   miningRates,
   transactions,
   activeCampaigns,
+  referralLink,
   onNavigate,
   onRefresh,
 }: HomeViewProps) {
   const [copied, setCopied] = useState(false);
   const [hideBalance, setHideBalance] = useState(false);
   const [activating, setActivating] = useState(false);
+  const [checkingStatus, setCheckingStatus] = useState(false);
+  const [connectingWallet, setConnectingWallet] = useState(false);
   const [showDuoPanel, setShowDuoPanel] = useState(false);
-  const [manualTxHash, setManualTxHash] = useState('');
-  const [showManualHash, setShowManualHash] = useState(false);
   const [duoMessage, setDuoMessage] = useState<{ type: 'error' | 'info'; text: string } | null>(
     null,
   );
 
   const missingConfig = getMissingBlockchainConfig(platformConfig);
   const isBlockchainReady = missingConfig.length === 0;
-  const referralUrl = buildReferralUrl(profile.userId);
   const miningSymbol = platformConfig?.miningTokenSymbol?.trim() || 'ROXEN';
   const gramSymbol = getRewardTokenSymbol(platformConfig);
+  const duoPrice = Number(platformConfig?.duoActivationPrice || DUO_ACTIVATION_PRICE);
   const progression = getNftProgressionSummary(profile.duoStatus, profile.directPartnersCount);
   const currentDailyRate =
     progression.currentLevel > 0 ? miningRates?.rates?.[String(progression.currentLevel)] : undefined;
 
   const handleCopyRef = async () => {
     try {
-      await navigator.clipboard.writeText(referralUrl);
+      await navigator.clipboard.writeText(referralLink);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2000);
     } catch {
       setCopied(false);
+    }
+  };
+
+  const handleConnectWalletInline = async () => {
+    setDuoMessage(null);
+    setConnectingWallet(true);
+    try {
+      const conn = await connectTonWallet(
+        'all',
+        true,
+        platformConfig?.walletConnectProjectId,
+      );
+      await bindVerifiedWallet({
+        rawAddress: conn.rawAddress,
+        friendlyAddress: conn.address,
+        publicKey: conn.publicKey,
+        chainId: conn.chainId,
+        tonProof: conn.tonProof,
+      });
+      setDuoMessage({
+        type: 'info',
+        text: `Verified TON wallet ${shortenAddress(conn.address)} connected. You can now activate DUO.`,
+      });
+      await onRefresh();
+    } catch (err) {
+      setDuoMessage({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Unable to connect TON wallet.',
+      });
+    } finally {
+      setConnectingWallet(false);
     }
   };
 
@@ -268,70 +285,76 @@ export function HomeView({
     if (!profile.walletAddress) {
       setDuoMessage({
         type: 'error',
-        text: 'Connect and verify your wallet in Profile before activating DUO.',
+        text: 'Connect and verify your TON wallet before activating DUO.',
       });
       return;
     }
     if (!isBlockchainReady) {
       setDuoMessage({
         type: 'error',
-        text: `Blockchain network details are not fully configured by Admin yet: ${missingConfig.join(', ')}.`,
+        text: `Protocol Settings pending from Admin: ${missingConfig.join(', ')}.`,
       });
       return;
     }
+    if (platformConfig?.duoPaused) {
+      setDuoMessage({
+        type: 'error',
+        text: 'DUO activations are temporarily paused by administrator.',
+      });
+      return;
+    }
+
     setActivating(true);
     try {
-      const txHash = await sendDuoActivationTransaction(profile.walletAddress, platformConfig);
-      await submitPendingDuoActivation({
-        txHash,
-        notes: 'Submitted from connected wallet. Awaiting on-chain receipt verification.',
+      const intent = await createDuoActivationIntent();
+      const boc = await sendDuoActivationTransaction(
+        intent,
+        platformConfig?.walletConnectProjectId,
+      );
+      const res = await confirmDuoActivationOnChain({
+        activationRef: intent.activationRef,
+        boc,
       });
+
       setDuoMessage({
         type: 'info',
-        text: `Transaction ${shortenHash(txHash)} submitted. DUO status is now PENDING until on-chain verification completes.`,
+        text:
+          res.status === 'ACTIVE'
+            ? 'DUO payment verified on-chain. Membership & NFT Level 1 unlocked!'
+            : res.message ||
+              'DUO transfer signed and broadcast. Automatic on-chain verification is running...',
       });
       await onRefresh();
     } catch (err) {
       setDuoMessage({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Unable to send DUO activation transaction.',
+        text: err instanceof Error ? err.message : 'Unable to complete DUO activation transaction.',
       });
     } finally {
       setActivating(false);
     }
   };
 
-  const handleManualTxSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleCheckPendingDuo = async () => {
+    setCheckingStatus(true);
     setDuoMessage(null);
-    const cleaned = manualTxHash.trim();
-    if (cleaned.length < 10) {
-      setDuoMessage({
-        type: 'error',
-        text: `Enter a valid on-chain transaction hash (txHash) for your ${DUO_ACTIVATION_PRICE} ${gramSymbol} transfer.`,
-      });
-      return;
-    }
-    setActivating(true);
     try {
-      await submitPendingDuoActivation({
-        txHash: cleaned,
-        notes: 'Manual transaction hash submitted for Admin on-chain verification.',
-      });
-      setManualTxHash('');
-      setShowManualHash(false);
+      const st = await fetchDuoActivationStatus();
       setDuoMessage({
         type: 'info',
-        text: 'Transaction hash recorded as PENDING. DUO will activate only after on-chain verification succeeds.',
+        text:
+          st.duoStatus === DuoStatus.ACTIVE
+            ? 'DUO payment confirmed on-chain and activated!'
+            : st.message || st.notes || 'Still waiting for finalized confirmation on TON.',
       });
       await onRefresh();
     } catch (err) {
       setDuoMessage({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Failed to submit transaction hash.',
+        text: err instanceof Error ? err.message : 'Unable to check DUO verification status.',
       });
     } finally {
-      setActivating(false);
+      setCheckingStatus(false);
     }
   };
 
@@ -388,6 +411,7 @@ export function HomeView({
               </button>
               <span className="text-[11px] font-mono tabular-nums text-cyan-200/80">
                 ID {profile.userId}
+                {profile.telegramUsername ? ` · @${profile.telegramUsername}` : ''}
               </span>
             </div>
 
@@ -403,11 +427,12 @@ export function HomeView({
               ) : (
                 <button
                   type="button"
-                  onClick={() => onNavigate('profile')}
-                  className="inline-flex items-center gap-1.5 font-medium text-cyan-300 hover:text-white transition-colors cursor-pointer"
+                  disabled={connectingWallet}
+                  onClick={() => void handleConnectWalletInline()}
+                  className="inline-flex items-center gap-1.5 font-medium text-cyan-300 hover:text-white transition-colors cursor-pointer disabled:opacity-50"
                 >
                   <Wallet className="w-3.5 h-3.5" />
-                  <span>Connect Wallet</span>
+                  <span>{connectingWallet ? 'Connecting TON...' : 'Connect TON Wallet'}</span>
                 </button>
               )}
             </div>
@@ -462,7 +487,7 @@ export function HomeView({
               )}
             </p>
             <p className="text-[11px] text-cyan-200/75">
-              Referral {gramSymbol} rewards auto-send to your connected wallet · Active DUO required
+              Referral {gramSymbol} rewards require active DUO · Direct 0.1 / 2nd-level 0.05 / Pool 0.1
             </p>
           </div>
 
@@ -545,11 +570,11 @@ export function HomeView({
           </div>
         </div>
 
-        {/* Referral Link Pill Bar + Glowing Copy Button */}
+        {/* Telegram Mini App Referral Link Pill Bar */}
         <div className="flex items-center gap-2.5">
           <div className="flex-1 min-w-0 flex items-center gap-2.5 bg-[#050824]/90 border border-cyan-400/25 rounded-full px-3.5 py-2.5">
             <Link2 className="w-4 h-4 text-cyan-300 shrink-0" />
-            <span className="text-xs font-mono text-indigo-100 truncate">{referralUrl}</span>
+            <span className="text-xs font-mono text-indigo-100 truncate">{referralLink}</span>
           </div>
           <button
             type="button"
@@ -566,7 +591,7 @@ export function HomeView({
         </div>
       </section>
 
-      {/* Membership Plan Card — Golden Yellow reserved strictly for Crown & Membership Highlights */}
+      {/* Membership Plan Card — DUO payment UI lives directly inside DUO card/section */}
       <section className="roxen-glass rounded-[24px] p-5 sm:p-6 space-y-5 relative overflow-hidden">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-3.5">
@@ -580,7 +605,7 @@ export function HomeView({
               <p className="text-xs text-[#FFE066]/90 font-medium">
                 {profile.duoStatus === DuoStatus.ACTIVE
                   ? 'DUO Active · Eligible for GRAM Referral Rewards'
-                  : `Single ${DUO_ACTIVATION_PRICE} ${gramSymbol} Activation · Active DUO required for referrals`}
+                  : `Single ${duoPrice} ${gramSymbol} Activation · Active DUO required for referrals`}
               </p>
             </div>
           </div>
@@ -590,19 +615,27 @@ export function HomeView({
             onClick={() => setShowDuoPanel((prev) => !prev)}
             className="text-xs font-medium text-cyan-300 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            {showDuoPanel ? 'Hide Split' : 'Split Details'}
+            {showDuoPanel ? 'Hide DUO Details' : 'DUO Details'}
           </button>
         </div>
 
         {/* 2-Column Split: DUO + NFT Mining */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-4">
-          {/* DUO Sub-Card (.roxen-subcard-cyan) */}
+          {/* DUO Sub-Card (.roxen-subcard-cyan) — Direct TON Connect Payment */}
           <div className="roxen-subcard-cyan rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-4">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h3 className="font-display text-xl font-bold text-white">DUO</h3>
                 <p className="text-xs text-cyan-100/80 mt-0.5">
-                  {DUO_ACTIVATION_PRICE} {gramSymbol} · Single Membership
+                  {duoPrice} {gramSymbol} · On-Chain TON Activation
+                </p>
+                <p className="text-[11px] text-cyan-200/70 mt-1">
+                  {platformConfig?.networkName || 'TON'} ·{' '}
+                  {platformConfig?.duoContractAddress
+                    ? `Contract ${shortenAddress(platformConfig.duoContractAddress)}`
+                    : platformConfig?.treasuryWalletAddress
+                      ? `Protocol ${shortenAddress(platformConfig.treasuryWalletAddress)}`
+                      : 'Receiver pending Admin setup'}
                 </p>
               </div>
               <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-[#00F0FF]/25 to-[#0066FF]/35 border border-cyan-300/45 flex items-center justify-center shrink-0 shadow-[0_0_16px_-4px_rgba(0,224,255,0.6)]">
@@ -633,29 +666,101 @@ export function HomeView({
               ) : profile.duoStatus === DuoStatus.PENDING ? (
                 <button
                   type="button"
-                  onClick={() => setShowDuoPanel((prev) => !prev)}
-                  className="min-h-[40px] px-4 rounded-full bg-cyan-500/20 border border-cyan-300/45 text-xs sm:text-sm font-semibold text-cyan-200 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  disabled={checkingStatus}
+                  onClick={() => void handleCheckPendingDuo()}
+                  className="min-h-[40px] px-4 rounded-full bg-cyan-500/20 border border-cyan-300/45 text-xs sm:text-sm font-semibold text-cyan-200 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                 >
-                  <span>Pending Review</span>
+                  <RefreshCw className={`w-3.5 h-3.5 ${checkingStatus ? 'animate-spin' : ''}`} />
+                  <span>{checkingStatus ? 'Checking...' : 'Verifying'}</span>
+                </button>
+              ) : !profile.walletAddress ? (
+                <button
+                  type="button"
+                  disabled={connectingWallet}
+                  onClick={() => void handleConnectWalletInline()}
+                  className="roxen-btn-cyan min-h-[40px] px-4 rounded-full text-xs sm:text-sm font-semibold text-white inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                >
+                  <Wallet className="w-4 h-4" />
+                  <span>{connectingWallet ? 'Connecting...' : 'Connect Wallet'}</span>
                 </button>
               ) : (
                 <button
                   type="button"
                   disabled={activating}
-                  onClick={() => {
-                    if (isBlockchainReady && profile.walletAddress) {
-                      void handleWalletDuoActivation();
-                    } else {
-                      setShowDuoPanel(true);
-                    }
-                  }}
-                  className="roxen-btn-cyan min-h-[40px] px-5 rounded-full text-xs sm:text-sm font-semibold text-white inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                  onClick={() => void handleWalletDuoActivation()}
+                  className="roxen-btn-cyan min-h-[40px] px-5 rounded-full text-xs sm:text-sm font-semibold text-white inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer whitespace-nowrap"
                 >
-                  <span>{activating ? 'Confirming...' : 'Activate'}</span>
-                  <ChevronRight className="w-4 h-4" />
+                  {activating ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Confirming...</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>Activate DUO</span>
+                      <ChevronRight className="w-4 h-4" />
+                    </>
+                  )}
                 </button>
               )}
             </div>
+
+            {/* Inline DUO Status & Split Preview inside the DUO Section */}
+            {(showDuoPanel || duoMessage !== null || profile.duoStatus === DuoStatus.PENDING) && (
+              <div className="pt-3 border-t border-cyan-400/20 space-y-3">
+                <div className="grid grid-cols-3 gap-2 text-center">
+                  <div className="rounded-xl bg-[#050824]/85 border border-cyan-400/20 p-2.5">
+                    <p className="font-mono tabular-nums text-sm font-bold text-[#00F0FF]">
+                      {GRAM_ACTIVATION_SPLIT.directReferrer} {gramSymbol}
+                    </p>
+                    <p className="text-[10px] text-slate-300 mt-0.5">Direct Ref</p>
+                  </div>
+                  <div className="rounded-xl bg-[#050824]/85 border border-fuchsia-400/20 p-2.5">
+                    <p className="font-mono tabular-nums text-sm font-bold text-[#F048FF]">
+                      {GRAM_ACTIVATION_SPLIT.secondLevelUpline} {gramSymbol}
+                    </p>
+                    <p className="text-[10px] text-slate-300 mt-0.5">2nd Upline</p>
+                  </div>
+                  <div className="rounded-xl bg-[#050824]/85 border border-indigo-400/25 p-2.5">
+                    <p className="font-mono tabular-nums text-sm font-bold text-white">
+                      {GRAM_ACTIVATION_SPLIT.adminRewardPool} {gramSymbol}
+                    </p>
+                    <p className="text-[10px] text-slate-300 mt-0.5">Mining Pool</p>
+                  </div>
+                </div>
+
+                {!isBlockchainReady && profile.duoStatus === DuoStatus.INACTIVE && (
+                  <div className="rounded-xl border border-amber-400/30 bg-amber-950/25 p-3 space-y-1">
+                    <div className="flex items-center gap-1.5 text-amber-300 text-xs font-medium">
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                      <span>Awaiting TON protocol setup from Admin</span>
+                    </div>
+                    <p className="text-[11px] text-slate-300 leading-relaxed">
+                      Missing: <span className="text-amber-200">{missingConfig.join(', ')}</span>
+                    </p>
+                  </div>
+                )}
+
+                {duoMessage && (
+                  <div
+                    className={`rounded-xl p-3 text-xs border ${
+                      duoMessage.type === 'error'
+                        ? 'border-rose-500/40 bg-rose-950/35 text-rose-200'
+                        : 'border-cyan-400/40 bg-cyan-950/35 text-cyan-100'
+                    }`}
+                  >
+                    {duoMessage.text}
+                  </div>
+                )}
+
+                {profile.duoStatus === DuoStatus.PENDING && (
+                  <div className="rounded-xl border border-cyan-400/35 bg-cyan-950/25 p-3 text-xs text-cyan-100">
+                    Your {duoPrice} {gramSymbol} transfer is confirming on-chain. Automatic
+                    verification polls TON every few seconds.
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* NFT Mining Sub-Card (.roxen-subcard-magenta) */}
@@ -666,7 +771,7 @@ export function HomeView({
                 <p className="text-xs text-fuchsia-100/80 mt-0.5">
                   {profile.duoStatus === DuoStatus.ACTIVE
                     ? `Mine ${miningSymbol} · Level ${progression.currentLevel} (${progression.directReferralsRemaining} to L${progression.nextLevel})`
-                    : `Mine ${miningSymbol} Coin · Unlock via DUO`}
+                    : `30-Day ${miningSymbol} Cycle · Unlock via DUO`}
                 </p>
               </div>
               <div className="w-11 h-11 rounded-full bg-gradient-to-br from-[#00E5FF] to-[#005EFF] border border-cyan-200/70 flex items-center justify-center shrink-0 shadow-[0_0_20px_-2px_rgba(0,224,255,0.75)]">
@@ -678,7 +783,7 @@ export function HomeView({
               <span className="text-xs font-mono tabular-nums text-cyan-200/90 truncate">
                 {currentDailyRate !== undefined
                   ? `${formatTokenAmount(currentDailyRate)} / 24h`
-                  : '24h Schedule'}
+                  : '30-Day Dhaka Cycle'}
               </span>
 
               <button
@@ -692,121 +797,9 @@ export function HomeView({
             </div>
           </div>
         </div>
-
-        {/* Inline DUO Allocation & On-Chain Activation Controls */}
-        {(showDuoPanel || duoMessage !== null || profile.duoStatus === DuoStatus.PENDING) && (
-          <div className="pt-4 border-t border-cyan-400/20 space-y-4">
-            <div className="grid grid-cols-3 gap-2.5 sm:gap-3 text-center">
-              <div className="rounded-xl bg-[#050824]/85 border border-cyan-400/20 p-3">
-                <p className="font-mono tabular-nums text-base sm:text-lg font-bold text-[#00F0FF]">
-                  {GRAM_ACTIVATION_SPLIT.directReferrer} {gramSymbol}
-                </p>
-                <p className="text-[11px] text-slate-300 mt-0.5">Direct referrer (Active DUO)</p>
-              </div>
-              <div className="rounded-xl bg-[#050824]/85 border border-fuchsia-400/20 p-3">
-                <p className="font-mono tabular-nums text-base sm:text-lg font-bold text-[#F048FF]">
-                  {GRAM_ACTIVATION_SPLIT.secondLevelUpline} {gramSymbol}
-                </p>
-                <p className="text-[11px] text-slate-300 mt-0.5">2nd-level upline (Active DUO)</p>
-              </div>
-              <div className="rounded-xl bg-[#050824]/85 border border-indigo-400/25 p-3">
-                <p className="font-mono tabular-nums text-base sm:text-lg font-bold text-white">
-                  {GRAM_ACTIVATION_SPLIT.adminRewardPool} {gramSymbol}
-                </p>
-                <p className="text-[11px] text-slate-300 mt-0.5">NFT Mining Pool</p>
-              </div>
-            </div>
-
-            {!isBlockchainReady && profile.duoStatus === DuoStatus.INACTIVE && (
-              <div className="rounded-xl border border-amber-400/30 bg-amber-950/25 p-3.5 space-y-1.5">
-                <div className="flex items-center gap-2 text-amber-300 text-xs sm:text-sm font-medium">
-                  <AlertCircle className="w-4 h-4 shrink-0" />
-                  <span>Awaiting blockchain configuration from Admin</span>
-                </div>
-                <p className="text-xs text-slate-300 leading-relaxed">
-                  On-chain DUO activation requires the owner to configure:{' '}
-                  <span className="text-amber-200">{missingConfig.join(', ')}</span>. Simulated
-                  payments are disabled.
-                </p>
-              </div>
-            )}
-
-            {duoMessage && (
-              <div
-                className={`rounded-xl p-3.5 text-xs sm:text-sm border ${
-                  duoMessage.type === 'error'
-                    ? 'border-rose-500/40 bg-rose-950/35 text-rose-200'
-                    : 'border-cyan-400/40 bg-cyan-950/35 text-cyan-100'
-                }`}
-              >
-                {duoMessage.text}
-              </div>
-            )}
-
-            {profile.duoStatus === DuoStatus.PENDING && (
-              <div className="rounded-xl border border-cyan-400/35 bg-cyan-950/25 p-3.5 text-xs sm:text-sm text-cyan-100">
-                Your {DUO_ACTIVATION_PRICE} {gramSymbol} activation transaction is pending on-chain
-                verification. Duplicate activation charges are locked until review finishes.
-              </div>
-            )}
-
-            {profile.duoStatus === DuoStatus.INACTIVE && (
-              <div className="space-y-3">
-                <div className="flex flex-col sm:flex-row gap-2.5">
-                  <button
-                    type="button"
-                    disabled={activating || !isBlockchainReady || !profile.walletAddress}
-                    onClick={() => void handleWalletDuoActivation()}
-                    className="roxen-btn-cyan flex-1 min-h-[44px] px-5 rounded-full text-sm font-semibold text-white disabled:opacity-45 cursor-pointer whitespace-nowrap"
-                  >
-                    {activating
-                      ? 'Awaiting wallet confirmation...'
-                      : `Activate DUO (${DUO_ACTIVATION_PRICE} ${gramSymbol})`}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowManualHash((prev) => !prev)}
-                    className="min-h-[44px] px-4 rounded-full border border-cyan-400/30 hover:border-cyan-300/60 bg-[#050824]/80 text-xs sm:text-sm font-medium text-cyan-100 transition-colors whitespace-nowrap cursor-pointer"
-                  >
-                    {showManualHash ? 'Hide txHash form' : 'Submit txHash'}
-                  </button>
-                </div>
-
-                {showManualHash && (
-                  <form
-                    onSubmit={(e) => void handleManualTxSubmit(e)}
-                    className="pt-2 space-y-2.5"
-                  >
-                    <label htmlFor="duo-tx-hash" className="block text-xs text-slate-300">
-                      Already sent {DUO_ACTIVATION_PRICE} {gramSymbol} to the official treasury
-                      wallet? Submit your real transaction hash for verification:
-                    </label>
-                    <div className="flex flex-col sm:flex-row gap-2">
-                      <input
-                        id="duo-tx-hash"
-                        type="text"
-                        value={manualTxHash}
-                        onChange={(e) => setManualTxHash(e.target.value)}
-                        placeholder="TON txHash (64-char hex or base64)"
-                        className="flex-1 min-h-[44px] px-3.5 rounded-xl bg-[#050824] border border-cyan-400/30 text-sm font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-300"
-                      />
-                      <button
-                        type="submit"
-                        disabled={activating || manualTxHash.trim().length < 10}
-                        className="roxen-btn-magenta min-h-[44px] px-5 rounded-xl text-sm font-semibold text-white disabled:opacity-45 whitespace-nowrap cursor-pointer"
-                      >
-                        Verify Hash
-                      </button>
-                    </div>
-                  </form>
-                )}
-              </div>
-            )}
-          </div>
-        )}
       </section>
 
-      {/* Bottom 3-Card Real KPI Strip matching reference layout */}
+      {/* Bottom 3-Card Real KPI Strip */}
       <section className="grid grid-cols-3 gap-2.5 sm:gap-4">
         <button
           type="button"
@@ -876,7 +869,7 @@ export function HomeView({
         </button>
       </section>
 
-      {/* Referral Airdrop Summary (Separate from NFT Mining) */}
+      {/* Referral Airdrop Summary */}
       <section className="roxen-glass rounded-2xl p-5 sm:p-6 space-y-3.5">
         <div className="flex items-center justify-between gap-3">
           <h2 className="font-display text-base sm:text-lg font-bold text-white flex items-center gap-2">
@@ -915,7 +908,7 @@ export function HomeView({
           </div>
         ) : (
           <p className="text-xs text-slate-400 pt-2 border-t border-cyan-400/15">
-            No active airdrop campaign configured yet. No fixed reward value is guaranteed.
+            No active airdrop campaign configured yet.
           </p>
         )}
       </section>
@@ -939,7 +932,7 @@ export function HomeView({
           <div className="py-8 text-center space-y-1.5">
             <p className="text-sm text-slate-200">No ledger transactions recorded yet.</p>
             <p className="text-xs text-slate-400">
-              DUO activations, referral commissions, mining accruals, and payouts appear here once
+              DUO activations, referral commissions, mining accruals, and claims appear here once
               verified.
             </p>
           </div>

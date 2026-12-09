@@ -1,27 +1,26 @@
-import { useState } from 'react';
-import { Save, ShieldPlus, Trash2, Upload } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Save, ShieldAlert, ShieldPlus, Trash2, Upload } from 'lucide-react';
 import {
   DEFAULT_EMPTY_PLATFORM_CONFIG,
   DUO_ACTIVATION_PRICE,
   getRewardTokenSymbol,
 } from '@shared/domain';
 import {
+  encodePlatformLogoFile,
   grantAdminRole,
   revokeAdminRole,
   savePlatformConfig,
-  uploadPlatformLogo,
 } from '@shared/services/adminService';
 import {
   type AdminRecord,
   AdminRole,
-  BOOTSTRAPPED_OWNER_EMAIL,
   type PlatformConfig,
 } from '@shared/types';
 
 interface AdminSettingsViewProps {
   platformConfig: PlatformConfig | null;
   admins: AdminRecord[];
-  actor: { uid: string; email: string };
+  actor: { uid: string; telegramId: string; memberId: number; role: AdminRole };
   onRefresh: () => Promise<void>;
 }
 
@@ -36,38 +35,63 @@ export function AdminSettingsView({
     ...(platformConfig || {}),
     xrockSymbol: getRewardTokenSymbol(platformConfig),
     duoActivationPrice: DUO_ACTIVATION_PRICE,
+    tonNetwork: platformConfig?.tonNetwork || (platformConfig?.chainId === '-3' ? 'testnet' : 'mainnet'),
+    referralFallbackPolicy: platformConfig?.referralFallbackPolicy || 'protocol_pool',
   });
   const [saving, setSaving] = useState(false);
   const [uploadingLogo, setUploadingLogo] = useState(false);
 
-  const [newAdminUid, setNewAdminUid] = useState('');
-  const [newAdminEmail, setNewAdminEmail] = useState('');
-  const [newAdminRole, setNewAdminRole] = useState<AdminRole>(AdminRole.ADMIN);
+  const [adminLookupType, setAdminLookupType] = useState<'telegramId' | 'memberId'>('telegramId');
+  const [adminLookupValue, setAdminLookupValue] = useState('');
+  const [newAdminRole, setNewAdminRole] = useState<AdminRole>(AdminRole.MODERATOR);
   const [roleBusy, setRoleBusy] = useState(false);
 
   const [feedback, setFeedback] = useState<{ type: 'error' | 'success'; text: string } | null>(
     null,
   );
 
-  const isOwner = actor.email.toLowerCase() === BOOTSTRAPPED_OWNER_EMAIL.toLowerCase();
+  useEffect(() => {
+    if (platformConfig) {
+      setForm({
+        ...DEFAULT_EMPTY_PLATFORM_CONFIG,
+        ...platformConfig,
+        xrockSymbol: getRewardTokenSymbol(platformConfig),
+        duoActivationPrice: DUO_ACTIVATION_PRICE,
+        tonNetwork:
+          platformConfig.tonNetwork || (platformConfig.chainId === '-3' ? 'testnet' : 'mainnet'),
+        referralFallbackPolicy: platformConfig.referralFallbackPolicy || 'protocol_pool',
+      });
+    }
+  }, [platformConfig]);
+
+  const isSuperAdmin = actor.role === AdminRole.SUPER_ADMIN;
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isSuperAdmin) return;
     setFeedback(null);
     setSaving(true);
     try {
+      const tonNetwork = form.tonNetwork === 'testnet' ? 'testnet' : 'mainnet';
+      const chainId = tonNetwork === 'testnet' ? '-3' : '-239';
       await savePlatformConfig(
         {
           platformName: form.platformName || 'ROXEN',
           logoUrl: form.logoUrl || '',
           telegramUrl: form.telegramUrl || '',
-          networkName: form.networkName || '',
-          chainId: form.chainId || '',
+          telegramBotUsername: form.telegramBotUsername || '',
+          networkName: tonNetwork === 'testnet' ? 'TON Testnet' : 'TON Mainnet',
+          tonNetwork,
+          chainId,
           rpcUrl: form.rpcUrl || '',
           explorerUrl: form.explorerUrl || '',
-          walletConnector: form.walletConnector || '',
+          walletConnector: 'TON Connect 2.0',
           walletConnectProjectId: form.walletConnectProjectId || '',
           treasuryWalletAddress: form.treasuryWalletAddress || '',
+          duoContractAddress: form.duoContractAddress || '',
+          duoPaused: Boolean(form.duoPaused),
+          referralFallbackPolicy:
+            form.referralFallbackPolicy === 'unallocated_hold' ? 'unallocated_hold' : 'protocol_pool',
           allowSharedWallets: Boolean(form.allowSharedWallets),
           xrockSymbol: getRewardTokenSymbol(form as PlatformConfig),
           xrockContractAddress: form.xrockContractAddress || '',
@@ -76,8 +100,8 @@ export function AdminSettingsView({
               ? null
               : Number(form.xrockDecimals),
           duoActivationPrice: DUO_ACTIVATION_PRICE,
-          miningTokenName: form.miningTokenName || '',
-          miningTokenSymbol: form.miningTokenSymbol || '',
+          miningTokenName: form.miningTokenName || 'ROXEN Coin',
+          miningTokenSymbol: form.miningTokenSymbol || 'ROXEN',
           miningTokenContractAddress: form.miningTokenContractAddress || '',
           miningTokenDecimals:
             form.miningTokenDecimals === null || form.miningTokenDecimals === undefined
@@ -85,18 +109,10 @@ export function AdminSettingsView({
               : Number(form.miningTokenDecimals),
           miningTokenSupply: form.miningTokenSupply || '',
           miningTokenNetwork: form.miningTokenNetwork || '',
-          withdrawalMinXrock:
-            form.withdrawalMinXrock === null || form.withdrawalMinXrock === undefined
-              ? null
-              : Number(form.withdrawalMinXrock),
-          withdrawalMinMiningToken:
-            form.withdrawalMinMiningToken === null || form.withdrawalMinMiningToken === undefined
-              ? null
-              : Number(form.withdrawalMinMiningToken),
         },
-        'Updated platform branding, Telegram URL, blockchain network, and token contracts.',
+        'Updated TON protocol wallet, DUO contract, Jetton masters, and Telegram branding.',
       );
-      setFeedback({ type: 'success', text: 'Platform configuration saved and audited.' });
+      setFeedback({ type: 'success', text: 'Protocol settings saved to Cloudflare D1 and audited.' });
       await onRefresh();
     } catch (err) {
       setFeedback({
@@ -114,13 +130,16 @@ export function AdminSettingsView({
     setFeedback(null);
     setUploadingLogo(true);
     try {
-      const url = await uploadPlatformLogo(file);
-      setForm((prev) => ({ ...prev, logoUrl: url }));
-      setFeedback({ type: 'success', text: 'Logo uploaded to Supabase Storage. Click Save Configuration to publish.' });
+      const dataUrl = await encodePlatformLogoFile(file);
+      setForm((prev) => ({ ...prev, logoUrl: dataUrl }));
+      setFeedback({
+        type: 'success',
+        text: 'Logo prepared for D1 storage. Click Save Configuration to publish.',
+      });
     } catch (err) {
       setFeedback({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Logo upload failed.',
+        text: err instanceof Error ? err.message : 'Logo processing failed.',
       });
     } finally {
       setUploadingLogo(false);
@@ -129,23 +148,24 @@ export function AdminSettingsView({
 
   const handleGrantAdmin = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isSuperAdmin) return;
     setFeedback(null);
-    if (!newAdminEmail.trim()) return;
+    const cleaned = adminLookupValue.trim();
+    if (!cleaned) return;
     setRoleBusy(true);
     try {
       await grantAdminRole({
-        uid: newAdminUid.trim(),
-        email: newAdminEmail.trim(),
+        telegramId: adminLookupType === 'telegramId' ? cleaned : undefined,
+        memberId: adminLookupType === 'memberId' ? Number(cleaned) : undefined,
         role: newAdminRole,
       });
-      setNewAdminUid('');
-      setNewAdminEmail('');
-      setFeedback({ type: 'success', text: 'Authorized Admin role added.' });
+      setAdminLookupValue('');
+      setFeedback({ type: 'success', text: `Granted ${newAdminRole} role and recorded audit log.` });
       await onRefresh();
     } catch (err) {
       setFeedback({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Unable to add Admin role.',
+        text: err instanceof Error ? err.message : 'Unable to grant Admin role.',
       });
     } finally {
       setRoleBusy(false);
@@ -153,11 +173,15 @@ export function AdminSettingsView({
   };
 
   const handleRevokeAdmin = async (rec: AdminRecord) => {
+    if (!isSuperAdmin) return;
     setFeedback(null);
     setRoleBusy(true);
     try {
-      await revokeAdminRole(rec.uid, rec.email);
-      setFeedback({ type: 'success', text: `Revoked Admin access for ${rec.email}.` });
+      await revokeAdminRole(rec.uid);
+      setFeedback({
+        type: 'success',
+        text: `Revoked Admin access for TG:${rec.telegramId}.`,
+      });
       await onRefresh();
     } catch (err) {
       setFeedback({
@@ -170,19 +194,30 @@ export function AdminSettingsView({
   };
 
   const inputClass =
-    'w-full min-h-[42px] px-3.5 rounded-xl bg-[#050824] border border-cyan-400/25 text-sm text-white placeholder:text-slate-600 focus:outline-none focus:border-cyan-300';
+    'w-full min-h-[42px] px-3.5 rounded-xl bg-[#050824] border border-cyan-400/25 text-sm text-white placeholder:text-slate-600 focus:outline-none focus:border-cyan-300 disabled:opacity-60';
+
+  const duoContractConfigured = Boolean(form.duoContractAddress?.trim());
 
   return (
     <div className="space-y-8">
       <div className="space-y-1">
         <h1 className="font-display text-2xl sm:text-3xl font-bold text-white">
-          Blockchain, Branding &amp; Admin Roles
+          Protocol Settings &amp; Admin Roles
         </h1>
         <p className="text-sm text-slate-400">
-          All external network details, contract addresses, decimals, and Telegram URLs remain blank
-          until entered by the platform owner.
+          Dynamic TON network configuration stored in Cloudflare D1. All on-chain wallets,
+          Jetton masters, and Telegram links can be updated live without redeploying.
         </p>
       </div>
+
+      {!isSuperAdmin && (
+        <div className="rounded-xl border border-amber-400/30 bg-amber-950/25 p-4 text-xs text-amber-200 flex items-center gap-2.5">
+          <ShieldAlert className="w-4 h-4 shrink-0" />
+          Signed in as <span className="font-mono">{actor.role}</span>. Only{' '}
+          <span className="font-mono">super_admin</span> may modify Protocol Settings or manage
+          administrator roles.
+        </div>
+      )}
 
       {feedback && (
         <div
@@ -200,16 +235,30 @@ export function AdminSettingsView({
         {/* Branding & Telegram */}
         <section className="roxen-glass rounded-2xl p-6 space-y-4">
           <h2 className="font-display text-lg font-semibold text-white">
-            Platform Branding &amp; Telegram Community
+            Platform Branding &amp; Telegram Mini App
           </h2>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             <div>
               <label className="block text-xs text-slate-300 mb-1">Platform Brand Name</label>
               <input
                 type="text"
+                disabled={!isSuperAdmin}
                 value={form.platformName}
                 onChange={(e) => setForm({ ...form, platformName: e.target.value })}
                 className={inputClass}
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-300 mb-1">
+                Telegram Bot Username (for referral links)
+              </label>
+              <input
+                type="text"
+                disabled={!isSuperAdmin}
+                value={form.telegramBotUsername || ''}
+                onChange={(e) => setForm({ ...form, telegramBotUsername: e.target.value })}
+                placeholder="RoxenOfficialBot"
+                className={`${inputClass} font-mono`}
               />
             </div>
             <div>
@@ -218,91 +267,85 @@ export function AdminSettingsView({
               </label>
               <input
                 type="url"
+                disabled={!isSuperAdmin}
                 value={form.telegramUrl || ''}
                 onChange={(e) => setForm({ ...form, telegramUrl: e.target.value })}
                 placeholder="https://t.me/your_official_channel"
                 className={inputClass}
               />
             </div>
-            <div className="md:col-span-2">
+            <div className="md:col-span-2 lg:col-span-3">
               <label className="block text-xs text-slate-300 mb-1">Logo Image URL or Upload</label>
               <div className="flex flex-col sm:flex-row gap-2.5">
                 <input
-                  type="url"
+                  type="text"
+                  disabled={!isSuperAdmin}
                   value={form.logoUrl || ''}
                   onChange={(e) => setForm({ ...form, logoUrl: e.target.value })}
-                  placeholder="Optional custom ROXEN logo URL"
+                  placeholder="HTTPS image URL or uploaded PNG/SVG data URI"
                   className={`${inputClass} flex-1`}
                 />
-                <label className="min-h-[42px] px-4 rounded-xl border border-cyan-400/25 hover:border-cyan-300/55 text-xs font-medium text-slate-200 inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer">
-                  <Upload className="w-3.5 h-3.5" />
-                  {uploadingLogo ? 'Uploading...' : 'Upload Logo'}
-                  <input
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp,image/svg+xml"
-                    onChange={(e) => void handleLogoUpload(e)}
-                    className="hidden"
-                  />
-                </label>
+                {isSuperAdmin && (
+                  <label className="min-h-[42px] px-4 rounded-xl border border-cyan-400/25 hover:border-cyan-300/55 text-xs font-medium text-slate-200 inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer">
+                    <Upload className="w-3.5 h-3.5" />
+                    {uploadingLogo ? 'Processing...' : 'Upload Logo'}
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp,image/svg+xml"
+                      onChange={(e) => void handleLogoUpload(e)}
+                      className="hidden"
+                    />
+                  </label>
+                )}
               </div>
             </div>
           </div>
         </section>
 
-        {/* Blockchain Network & GRAM */}
+        {/* Blockchain Network & DUO Controls */}
         <section className="roxen-glass rounded-2xl p-6 space-y-4">
-          <h2 className="font-display text-lg font-semibold text-white">
-            TON Network (The Open Network) &amp; GRAM Jetton
-          </h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-display text-lg font-semibold text-white">
+              TON Network, DUO Contract &amp; GRAM Jetton
+            </h2>
+            <span
+              className={`text-xs font-mono px-2.5 py-1 rounded-lg ${
+                duoContractConfigured
+                  ? 'bg-emerald-500/15 text-emerald-300'
+                  : 'bg-amber-500/15 text-amber-300'
+              }`}
+            >
+              DUO Splitter Contract: {duoContractConfigured ? 'Configured' : 'UNDEPLOYED'}
+            </span>
+          </div>
+
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             <div>
-              <label className="block text-xs text-slate-300 mb-1">Network Name</label>
-              <input
-                type="text"
-                value={form.networkName || ''}
-                onChange={(e) => setForm({ ...form, networkName: e.target.value })}
-                placeholder="TON Mainnet (The Open Network)"
+              <label className="block text-xs text-slate-300 mb-1">TON Network</label>
+              <select
+                disabled={!isSuperAdmin}
+                value={form.tonNetwork}
+                onChange={(e) =>
+                  setForm({
+                    ...form,
+                    tonNetwork: e.target.value === 'testnet' ? 'testnet' : 'mainnet',
+                    chainId: e.target.value === 'testnet' ? '-3' : '-239',
+                  })
+                }
                 className={inputClass}
-              />
+              >
+                <option value="mainnet">TON Mainnet (-239)</option>
+                <option value="testnet">TON Testnet (-3)</option>
+              </select>
             </div>
             <div>
-              <label className="block text-xs text-slate-300 mb-1">
-                TON Chain ID (-239 Mainnet / -3 Testnet)
-              </label>
-              <input
-                type="text"
-                value={form.chainId || ''}
-                onChange={(e) => setForm({ ...form, chainId: e.target.value })}
-                placeholder="-239"
-                className={`${inputClass} font-mono`}
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-slate-300 mb-1">Wallet Connector</label>
-              <div className="min-h-[42px] px-3.5 rounded-xl bg-[#050824] border border-cyan-400/25 flex items-center text-xs font-medium text-[#00F0FF]">
-                TON Connect 2.0 (TON Wallets Only)
-              </div>
-            </div>
-            <div>
-              <label className="block text-xs text-slate-300 mb-1">
-                Public TON Manifest URL (optional override)
-              </label>
-              <input
-                type="url"
-                maxLength={400}
-                value={form.walletConnectProjectId || ''}
-                onChange={(e) => setForm({ ...form, walletConnectProjectId: e.target.value })}
-                placeholder="https://roxen.com/tonconnect-manifest.json"
-                className={`${inputClass} font-mono`}
-              />
-            </div>
-            <div className="md:col-span-2 lg:col-span-2">
               <label className="block text-xs text-slate-300 mb-1">TON API / RPC Endpoint URL</label>
               <input
                 type="url"
+                disabled={!isSuperAdmin}
                 value={form.rpcUrl || ''}
                 onChange={(e) => setForm({ ...form, rpcUrl: e.target.value })}
-                placeholder="https://tonapi.io"
+                placeholder="https://toncenter.com/api/v2"
                 className={`${inputClass} font-mono`}
               />
             </div>
@@ -310,21 +353,86 @@ export function AdminSettingsView({
               <label className="block text-xs text-slate-300 mb-1">TON Explorer Base URL</label>
               <input
                 type="url"
+                disabled={!isSuperAdmin}
                 value={form.explorerUrl || ''}
                 onChange={(e) => setForm({ ...form, explorerUrl: e.target.value })}
                 placeholder="https://tonviewer.com"
                 className={`${inputClass} font-mono`}
               />
             </div>
+
             <div className="md:col-span-2">
               <label className="block text-xs text-slate-300 mb-1">
-                GRAM Jetton Master Contract Address (TON)
+                Admin Protocol TON Wallet Address (Receives DUO pool &amp; 0.01 TON mining claim verification)
               </label>
               <input
                 type="text"
+                disabled={!isSuperAdmin}
+                value={form.treasuryWalletAddress || ''}
+                onChange={(e) => setForm({ ...form, treasuryWalletAddress: e.target.value })}
+                placeholder="UQ... or EQ..."
+                className={`${inputClass} font-mono`}
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-300 mb-1">
+                Public TON Connect Manifest URL (optional)
+              </label>
+              <input
+                type="url"
+                disabled={!isSuperAdmin}
+                maxLength={400}
+                value={form.walletConnectProjectId || ''}
+                onChange={(e) => setForm({ ...form, walletConnectProjectId: e.target.value })}
+                placeholder="https://your-domain.com/tonconnect-manifest.json"
+                className={`${inputClass} font-mono`}
+              />
+            </div>
+
+            <div className="md:col-span-2">
+              <label className="block text-xs text-slate-300 mb-1">
+                DUO Splitter Smart Contract Address (Optional — Tact contract in /contracts)
+              </label>
+              <input
+                type="text"
+                disabled={!isSuperAdmin}
+                value={form.duoContractAddress || ''}
+                onChange={(e) => setForm({ ...form, duoContractAddress: e.target.value })}
+                placeholder="EQ... (leave empty until RoxenDuoSplitter.tact is deployed)"
+                className={`${inputClass} font-mono`}
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-300 mb-1">
+                Missing / Inactive Upline Fallback Policy
+              </label>
+              <select
+                disabled={!isSuperAdmin}
+                value={form.referralFallbackPolicy}
+                onChange={(e) =>
+                  setForm({
+                    ...form,
+                    referralFallbackPolicy:
+                      e.target.value === 'unallocated_hold' ? 'unallocated_hold' : 'protocol_pool',
+                  })
+                }
+                className={inputClass}
+              >
+                <option value="protocol_pool">Route to NFT Mining Pool</option>
+                <option value="unallocated_hold">Hold in Unallocated Balance</option>
+              </select>
+            </div>
+
+            <div className="md:col-span-2">
+              <label className="block text-xs text-slate-300 mb-1">
+                GRAM Jetton Master Address (or &quot;TON&quot; for native test mode)
+              </label>
+              <input
+                type="text"
+                disabled={!isSuperAdmin}
                 value={form.xrockContractAddress || ''}
                 onChange={(e) => setForm({ ...form, xrockContractAddress: e.target.value })}
-                placeholder="EQ... or UQ... (Required from owner)"
+                placeholder="EQC47093oX5Xhb0xuk2lCr2RhS8rj-vul61u4W2UH5ORmG_O"
                 className={`${inputClass} font-mono`}
               />
             </div>
@@ -332,8 +440,9 @@ export function AdminSettingsView({
               <label className="block text-xs text-slate-300 mb-1">GRAM Decimals</label>
               <input
                 type="number"
+                disabled={!isSuperAdmin}
                 min="0"
-                max="36"
+                max="18"
                 value={form.xrockDecimals ?? ''}
                 onChange={(e) =>
                   setForm({
@@ -345,48 +454,39 @@ export function AdminSettingsView({
                 className={`${inputClass} font-mono`}
               />
             </div>
-            <div className="md:col-span-2">
-              <label className="block text-xs text-slate-300 mb-1">
-                Treasury Receiver TON Wallet Address ({DUO_ACTIVATION_PRICE} GRAM)
-              </label>
-              <input
-                type="text"
-                value={form.treasuryWalletAddress || ''}
-                onChange={(e) => setForm({ ...form, treasuryWalletAddress: e.target.value })}
-                placeholder="UQ... or EQ... (Required from owner)"
-                className={`${inputClass} font-mono`}
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-slate-300 mb-1">
-                Referral GRAM Payout Mode
-              </label>
-              <div className="min-h-[42px] px-3.5 rounded-xl bg-[#050824] border border-cyan-400/25 flex items-center text-xs font-medium text-[#34F5B5]">
-                Auto direct-to-wallet · Manual withdrawals disabled
-              </div>
-            </div>
           </div>
 
-          <label className="flex items-center gap-2.5 text-xs text-slate-300 cursor-pointer pt-1">
-            <input
-              type="checkbox"
-              checked={Boolean(form.allowSharedWallets)}
-              onChange={(e) => setForm({ ...form, allowSharedWallets: e.target.checked })}
-            />
-            Allow one wallet address to be linked to multiple accounts (default: disabled for
-            anti-fraud)
-          </label>
+          <div className="flex flex-col sm:flex-row sm:items-center gap-4 pt-1">
+            <label className="flex items-center gap-2.5 text-xs text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                disabled={!isSuperAdmin}
+                checked={Boolean(form.duoPaused)}
+                onChange={(e) => setForm({ ...form, duoPaused: e.target.checked })}
+              />
+              Pause DUO Activations globally
+            </label>
+            <label className="flex items-center gap-2.5 text-xs text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                disabled={!isSuperAdmin}
+                checked={Boolean(form.allowSharedWallets)}
+                onChange={(e) => setForm({ ...form, allowSharedWallets: e.target.checked })}
+              />
+              Allow shared TON wallets across multiple accounts (default: 1 wallet per user)
+            </label>
+          </div>
         </section>
 
         {/* Separate ROXEN Mining Coin */}
         <section className="roxen-glass rounded-2xl p-6 space-y-4">
           <div>
             <h2 className="font-display text-lg font-semibold text-white">
-              ROXEN Coin — NFT Mining Token (Separate from GRAM)
+              ROXEN Coin — NFT Mining &amp; Task Token (Separate from GRAM)
             </h2>
             <p className="text-xs text-slate-400">
-              Your own created ROXEN coin for NFT Mining. Referral rewards use GRAM sent directly
-              to connected wallets (active DUO required).
+              Your ROXEN Jetton Master for NFT Mining and Task rewards. Referral commissions use
+              GRAM (0.25 GRAM split: 0.10 / 0.05 / 0.10).
             </p>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -394,6 +494,7 @@ export function AdminSettingsView({
               <label className="block text-xs text-slate-300 mb-1">Mining Coin Name</label>
               <input
                 type="text"
+                disabled={!isSuperAdmin}
                 value={form.miningTokenName || ''}
                 onChange={(e) => setForm({ ...form, miningTokenName: e.target.value })}
                 placeholder="ROXEN Coin"
@@ -404,6 +505,7 @@ export function AdminSettingsView({
               <label className="block text-xs text-slate-300 mb-1">Mining Coin Symbol</label>
               <input
                 type="text"
+                disabled={!isSuperAdmin}
                 value={form.miningTokenSymbol || ''}
                 onChange={(e) => setForm({ ...form, miningTokenSymbol: e.target.value })}
                 placeholder="ROXEN"
@@ -411,33 +513,38 @@ export function AdminSettingsView({
               />
             </div>
             <div>
-              <label className="block text-xs text-slate-300 mb-1">Mining Token Network</label>
+              <label className="block text-xs text-slate-300 mb-1">Total Supply</label>
               <input
                 type="text"
-                value={form.miningTokenNetwork || ''}
-                onChange={(e) => setForm({ ...form, miningTokenNetwork: e.target.value })}
-                placeholder="Unconfigured"
-                className={inputClass}
+                disabled={!isSuperAdmin}
+                value={form.miningTokenSupply || ''}
+                onChange={(e) => setForm({ ...form, miningTokenSupply: e.target.value })}
+                placeholder="Optional display value"
+                className={`${inputClass} font-mono`}
               />
             </div>
             <div className="md:col-span-2">
               <label className="block text-xs text-slate-300 mb-1">
-                Mining Token Contract Address
+                ROXEN Jetton Master Address (TON)
               </label>
               <input
                 type="text"
+                disabled={!isSuperAdmin}
                 value={form.miningTokenContractAddress || ''}
-                onChange={(e) => setForm({ ...form, miningTokenContractAddress: e.target.value })}
-                placeholder="EQ... or UQ... (Unconfigured)"
+                onChange={(e) =>
+                  setForm({ ...form, miningTokenContractAddress: e.target.value })
+                }
+                placeholder="EQ... or UQ..."
                 className={`${inputClass} font-mono`}
               />
             </div>
             <div>
-              <label className="block text-xs text-slate-300 mb-1">Decimals</label>
+              <label className="block text-xs text-slate-300 mb-1">ROXEN Decimals</label>
               <input
                 type="number"
+                disabled={!isSuperAdmin}
                 min="0"
-                max="36"
+                max="18"
                 value={form.miningTokenDecimals ?? ''}
                 onChange={(e) =>
                   setForm({
@@ -445,33 +552,25 @@ export function AdminSettingsView({
                     miningTokenDecimals: e.target.value === '' ? null : Number(e.target.value),
                   })
                 }
-                placeholder="Unconfigured"
-                className={`${inputClass} font-mono`}
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-slate-300 mb-1">Total Supply</label>
-              <input
-                type="text"
-                value={form.miningTokenSupply || ''}
-                onChange={(e) => setForm({ ...form, miningTokenSupply: e.target.value })}
-                placeholder="Unconfigured"
+                placeholder="9"
                 className={`${inputClass} font-mono`}
               />
             </div>
           </div>
         </section>
 
-        <div className="flex justify-end">
-          <button
-            type="submit"
-            disabled={saving}
-            className="roxen-primary-btn min-h-[46px] px-6 rounded-xl text-sm font-semibold text-white inline-flex items-center gap-2 cursor-pointer"
-          >
-            <Save className="w-4 h-4" />
-            {saving ? 'Saving configuration...' : 'Save Configuration'}
-          </button>
-        </div>
+        {isSuperAdmin && (
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              disabled={saving}
+              className="roxen-primary-btn min-h-[46px] px-6 rounded-xl text-sm font-semibold text-white inline-flex items-center gap-2 cursor-pointer"
+            >
+              <Save className="w-4 h-4" />
+              {saving ? 'Saving configuration...' : 'Save Configuration'}
+            </button>
+          </div>
+        )}
       </form>
 
       {/* Authorized Admin Roles */}
@@ -479,64 +578,81 @@ export function AdminSettingsView({
         <div>
           <h2 className="font-display text-lg font-semibold text-white">Authorized Admin Roles</h2>
           <p className="text-xs text-slate-400">
-            Owner account <span className="font-mono text-slate-200">{BOOTSTRAPPED_OWNER_EMAIL}</span>{' '}
-            and User ID 1 are permanently authorized. Additional admins are stored in{' '}
-            <span className="font-mono">admin_roles</span> and enforced by Supabase Row Level Security.
+            Target users must open ROXEN in Telegram first so their Member ID and Telegram ID exist
+            in Cloudflare D1.
           </p>
         </div>
 
-        <form onSubmit={(e) => void handleGrantAdmin(e)} className="grid grid-cols-1 md:grid-cols-12 gap-3">
-          <input
-            type="text"
-            value={newAdminUid}
-            onChange={(e) => setNewAdminUid(e.target.value)}
-            placeholder="Supabase User UUID (optional if signed in)"
-            className={`${inputClass} md:col-span-4 font-mono`}
-          />
-          <input
-            type="email"
-            required
-            value={newAdminEmail}
-            onChange={(e) => setNewAdminEmail(e.target.value)}
-            placeholder="admin@domain.com"
-            className={`${inputClass} md:col-span-4`}
-          />
-          <select
-            value={newAdminRole}
-            onChange={(e) => setNewAdminRole(e.target.value as AdminRole)}
-            className={`${inputClass} md:col-span-2`}
+        {isSuperAdmin && (
+          <form
+            onSubmit={(e) => void handleGrantAdmin(e)}
+            className="grid grid-cols-1 md:grid-cols-12 gap-3"
           >
-            <option value={AdminRole.ADMIN}>ADMIN</option>
-            <option value={AdminRole.SUPER_ADMIN}>SUPER_ADMIN</option>
-            <option value={AdminRole.AUDITOR}>AUDITOR</option>
-          </select>
-          <button
-            type="submit"
-            disabled={roleBusy}
-            className="md:col-span-2 min-h-[42px] px-4 rounded-xl roxen-btn-magenta text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer"
-          >
-            <ShieldPlus className="w-4 h-4" />
-            Grant
-          </button>
-        </form>
+            <select
+              value={adminLookupType}
+              onChange={(e) => setAdminLookupType(e.target.value as 'telegramId' | 'memberId')}
+              className={`${inputClass} md:col-span-3`}
+            >
+              <option value="telegramId">By Telegram ID</option>
+              <option value="memberId">By Member ID (#)</option>
+            </select>
+            <input
+              type="text"
+              inputMode="numeric"
+              required
+              value={adminLookupValue}
+              onChange={(e) => setAdminLookupValue(e.target.value)}
+              placeholder={adminLookupType === 'telegramId' ? 'Telegram numeric ID' : 'Member ID'}
+              className={`${inputClass} md:col-span-4 font-mono`}
+            />
+            <select
+              value={newAdminRole}
+              onChange={(e) => setNewAdminRole(e.target.value as AdminRole)}
+              className={`${inputClass} md:col-span-3`}
+            >
+              <option value={AdminRole.SUPER_ADMIN}>super_admin</option>
+              <option value={AdminRole.FINANCE_ADMIN}>finance_admin</option>
+              <option value={AdminRole.MODERATOR}>moderator</option>
+              <option value={AdminRole.AUDITOR}>auditor</option>
+            </select>
+            <button
+              type="submit"
+              disabled={roleBusy}
+              className="md:col-span-2 min-h-[42px] px-4 rounded-xl roxen-btn-magenta text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <ShieldPlus className="w-4 h-4" />
+              Grant
+            </button>
+          </form>
+        )}
 
         {admins.length > 0 && (
           <div className="divide-y divide-cyan-400/15 text-sm">
             {admins.map((rec) => (
               <div key={rec.uid} className="py-3 flex items-center justify-between gap-3">
                 <div className="min-w-0">
-                  <p className="text-white font-medium truncate">{rec.email}</p>
+                  <p className="text-white font-medium truncate">
+                    {rec.displayName || 'Administrator'}{' '}
+                    {rec.memberId ? (
+                      <span className="font-mono text-xs text-cyan-300">#{rec.memberId}</span>
+                    ) : null}{' '}
+                    {rec.telegramUsername ? (
+                      <span className="font-mono text-xs text-slate-400">
+                        @{rec.telegramUsername}
+                      </span>
+                    ) : null}
+                  </p>
                   <p className="text-xs font-mono text-slate-400">
-                    {rec.role} · UID {rec.uid}
+                    {rec.role} · TG ID {rec.telegramId}
                   </p>
                 </div>
-                {isOwner && rec.uid !== actor.uid && (
+                {isSuperAdmin && rec.uid !== actor.uid && (
                   <button
                     type="button"
                     disabled={roleBusy}
                     onClick={() => void handleRevokeAdmin(rec)}
                     className="p-2 rounded-lg text-rose-300 hover:bg-rose-500/15 cursor-pointer"
-                    aria-label={`Revoke admin ${rec.email}`}
+                    aria-label={`Revoke admin ${rec.telegramId}`}
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>

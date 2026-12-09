@@ -1,4 +1,16 @@
-import { ExternalLink, Gift, Lock, Pickaxe } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import {
+  CheckCircle2,
+  Clock,
+  ExternalLink,
+  Gift,
+  ListChecks,
+  Loader2,
+  Lock,
+  Pickaxe,
+  Send,
+} from 'lucide-react';
+import { sendNftMiningClaimTransaction } from '@shared/blockchain';
 import {
   buildExplorerTxUrl,
   DUO_ACTIVATION_PRICE,
@@ -10,13 +22,23 @@ import {
   getRewardTokenSymbol,
   shortenHash,
 } from '@shared/domain';
+import { computeClientMiningCountdown } from '@shared/miningCountdown';
+import {
+  prepareNftMiningClaimIntent,
+  submitNftMiningClaimBoc,
+  submitTaskCompletion,
+} from '@shared/services/userService';
+import { openExternalSafe } from '@shared/telegram';
 import {
   type AirdropCampaign,
   DuoStatus,
   type MiningRatesConfig,
+  type NftMiningStatusPayload,
   type PlatformConfig,
   type RewardPayout,
   type RewardPoolConfig,
+  type TaskItem,
+  type TaskSubmissionItem,
   type TransactionRecord,
   TransactionType,
   type UserProfile,
@@ -27,10 +49,14 @@ interface MiningViewProps {
   platformConfig: PlatformConfig | null;
   miningRates: MiningRatesConfig | null;
   rewardPool: RewardPoolConfig | null;
+  miningStatus: NftMiningStatusPayload | null;
+  tasks: TaskItem[];
+  taskSubmissions: TaskSubmissionItem[];
   transactions: TransactionRecord[];
   rewardPayouts: RewardPayout[];
   activeCampaigns: AirdropCampaign[];
   onNavigateHome: () => void;
+  onRefresh: () => Promise<void>;
 }
 
 export function MiningView({
@@ -38,11 +64,59 @@ export function MiningView({
   platformConfig,
   miningRates,
   rewardPool,
+  miningStatus,
+  tasks,
+  taskSubmissions,
   transactions,
   rewardPayouts,
   activeCampaigns,
   onNavigateHome,
+  onRefresh,
 }: MiningViewProps) {
+  const [serverOffsetMs, setServerOffsetMs] = useState(0);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [claimBusy, setClaimBusy] = useState(false);
+  const [claimFeedback, setClaimFeedback] = useState<{ type: 'error' | 'success'; text: string } | null>(
+    null,
+  );
+
+  const [submittingTaskId, setSubmittingTaskId] = useState<string | null>(null);
+  const [proofMap, setProofMap] = useState<Record<string, string>>({});
+  const [taskFeedback, setTaskFeedback] = useState<{ type: 'error' | 'success'; text: string } | null>(
+    null,
+  );
+
+  useEffect(() => {
+    if (miningStatus?.serverNow) {
+      const srv = Date.parse(miningStatus.serverNow);
+      if (Number.isFinite(srv)) {
+        setServerOffsetMs(srv - Date.now());
+      }
+    }
+  }, [miningStatus?.serverNow]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const liveCountdown = useMemo(() => {
+    if (!miningStatus?.session) return null;
+    return computeClientMiningCountdown(
+      miningStatus.session,
+      nowMs + serverOffsetMs,
+      miningStatus.miningConfig.paused,
+    );
+  }, [miningStatus, nowMs, serverOffsetMs]);
+
+  const submissionByTaskId = useMemo(() => {
+    const map = new Map<string, TaskSubmissionItem>();
+    for (const s of taskSubmissions) {
+      map.set(s.taskId, s);
+    }
+    return map;
+  }, [taskSubmissions]);
+
   const progression = getNftProgressionSummary(profile.duoStatus, profile.directPartnersCount);
   const isMiningActive = profile.duoStatus === DuoStatus.ACTIVE;
   const miningTokenName = platformConfig?.miningTokenName?.trim() || 'ROXEN Coin';
@@ -59,7 +133,9 @@ export function MiningView({
   const miningHistory = transactions.filter(
     (tx) =>
       tx.type === TransactionType.MINING_ACCRUAL ||
-      tx.type === TransactionType.NFT_LEVEL_UNLOCK,
+      tx.type === TransactionType.NFT_LEVEL_UNLOCK ||
+      tx.type === TransactionType.NFT_MINING_CLAIM ||
+      tx.type === TransactionType.TASK_REWARD,
   );
 
   const unclaimedAirdrop = Math.max(
@@ -67,17 +143,86 @@ export function MiningView({
     profile.airdropEligibleBalance - profile.airdropClaimedBalance,
   );
 
+  const handleClaimReward = async () => {
+    setClaimFeedback(null);
+    if (!profile.walletAddress) {
+      setClaimFeedback({
+        type: 'error',
+        text: 'Connect and verify your TON wallet in Profile before claiming.',
+      });
+      return;
+    }
+    setClaimBusy(true);
+    try {
+      const intent = await prepareNftMiningClaimIntent();
+      const boc = await sendNftMiningClaimTransaction({
+        protocolWallet: intent.protocolWallet,
+        claimMemo: intent.claimMemo,
+        tonChainId: platformConfig?.chainId,
+        customManifestUrl: platformConfig?.walletConnectProjectId,
+      });
+      const res = await submitNftMiningClaimBoc(boc);
+      setClaimFeedback({
+        type: 'success',
+        text: res.message || 'Claim transaction sent and verified on TON.',
+      });
+      await onRefresh();
+    } catch (err) {
+      setClaimFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Unable to complete NFT Mining claim.',
+      });
+    } finally {
+      setClaimBusy(false);
+    }
+  };
+
+  const handleTaskSubmit = async (task: TaskItem) => {
+    setTaskFeedback(null);
+    setSubmittingTaskId(task.id);
+    try {
+      const proof = (proofMap[task.id] || '').trim() || 'Completed inside Telegram Mini App';
+      await submitTaskCompletion(task.id, proof);
+      setTaskFeedback({
+        type: 'success',
+        text: `Submitted "${task.title}" for Admin review (${formatTokenAmount(task.rewardRoxen)} ${miningTokenSymbol}).`,
+      });
+      await onRefresh();
+    } catch (err) {
+      setTaskFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Unable to submit task completion.',
+      });
+    } finally {
+      setSubmittingTaskId(null);
+    }
+  };
+
+  const session = miningStatus?.session ?? null;
+  const stageDisplay = liveCountdown?.displayText ?? miningStatus?.countdown?.displayText ?? 'LOCKED';
+  const stageSubLabel = !session
+    ? 'Activate DUO to begin your 30-day cycle'
+    : session.status === 'CLAIMED'
+      ? `Claimed ${formatTokenAmount(session.claimedAmount)} ${miningTokenSymbol}`
+      : liveCountdown?.claimable
+        ? `30-Day cycle complete · ${formatTokenAmount(session.rewardAmount)} ${miningTokenSymbol} ready`
+        : liveCountdown?.stage === 1
+          ? `Day counter advances at 00:00 Asia/Dhaka (${liveCountdown.dhakaDate})`
+          : liveCountdown?.stage === 2
+            ? 'Final 24 hours · Hours & Minutes countdown'
+            : 'Final hour · Live Seconds countdown';
+
   return (
     <div className="space-y-8">
       {/* Header */}
       <section className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
         <div className="space-y-1">
           <h1 className="font-display text-2xl sm:text-3xl font-bold text-white">
-            NFT Mining
+            NFT Mining &amp; Tasks
           </h1>
           <p className="text-sm text-slate-400">
-            Separate from DUO. {miningTokenName} accrues on a 24-hour server-verified schedule
-            based on your unlocked NFT Mining Level.
+            30-Day Asia/Dhaka (UTC+6) {miningTokenName} mining cycle, on-chain reward claims, and
+            verified Mini App tasks.
           </p>
         </div>
         {!isMiningActive && (
@@ -91,7 +236,80 @@ export function MiningView({
         )}
       </section>
 
-      {/* Top 4 Required Mining Indicators */}
+      {/* Authoritative 4-Stage Asia/Dhaka 30-Day Countdown Card */}
+      <section className="roxen-hero-card rounded-[24px] p-6 sm:p-7 space-y-5">
+        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-5">
+          <div className="space-y-2">
+            <div className="inline-flex items-center gap-2 text-xs font-medium text-cyan-200/90">
+              <Clock className="w-4 h-4 text-[#00F0FF]" />
+              <span>
+                30-Day NFT Mining Countdown · Asia/Dhaka (UTC+6)
+                {miningStatus?.miningConfig.paused ? ' · PAUSED' : ''}
+              </span>
+            </div>
+            <p className="font-display tabular-nums text-3xl sm:text-5xl font-bold tracking-tight text-white drop-shadow-[0_2px_16px_rgba(0,229,255,0.35)]">
+              {isMiningActive ? stageDisplay : 'DUO REQUIRED'}
+            </p>
+            <p className="text-xs sm:text-sm text-indigo-100/85">{stageSubLabel}</p>
+          </div>
+
+          <div className="flex flex-col sm:items-end gap-3">
+            {session && (
+              <div className="text-left sm:text-right">
+                <p className="text-xs text-slate-300">Cycle #{session.cycleNumber} Reward</p>
+                <p className="font-mono tabular-nums text-xl font-bold text-[#34F5B5]">
+                  {session.rewardAmount > 0
+                    ? `${formatTokenAmount(session.rewardAmount)} ${miningTokenSymbol}`
+                    : 'Pending Admin config'}
+                </p>
+              </div>
+            )}
+
+            {session && session.status === 'CLAIMED' ? (
+              <div className="inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-emerald-500/15 border border-emerald-400/35 text-xs sm:text-sm font-semibold text-emerald-300">
+                <CheckCircle2 className="w-4 h-4" />
+                <span>Reward Claimed</span>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={
+                  claimBusy ||
+                  !isMiningActive ||
+                  !session ||
+                  !liveCountdown?.claimable ||
+                  miningStatus?.miningConfig.paused
+                }
+                onClick={() => void handleClaimReward()}
+                className="roxen-btn-cyan min-h-[46px] px-6 rounded-full text-sm font-semibold text-white inline-flex items-center justify-center gap-2 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+              >
+                {claimBusy ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Confirming TON Claim...</span>
+                  </>
+                ) : (
+                  <span>CLAIM REWARD</span>
+                )}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {claimFeedback && (
+          <div
+            className={`rounded-xl p-3.5 text-xs sm:text-sm border ${
+              claimFeedback.type === 'error'
+                ? 'border-rose-500/40 bg-rose-950/35 text-rose-200'
+                : 'border-emerald-400/40 bg-emerald-950/25 text-emerald-200'
+            }`}
+          >
+            {claimFeedback.text}
+          </div>
+        )}
+      </section>
+
+      {/* Top 4 Mining KPI Cards */}
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="roxen-glass rounded-2xl p-5 space-y-1.5">
           <p className="text-xs text-slate-400">Current NFT Level</p>
@@ -112,18 +330,18 @@ export function MiningView({
             {currentDailyRate !== null
               ? `${miningTokenSymbol} per 24 hours`
               : isMiningActive
-                ? 'Not yet configured by Admin'
+                ? 'Configure rates in Admin'
                 : 'Requires DUO activation'}
           </p>
         </div>
 
         <div className="roxen-glass rounded-2xl p-5 space-y-1.5">
-          <p className="text-xs text-slate-400">{miningTokenSymbol} Mining Balance</p>
+          <p className="text-xs text-slate-400">{miningTokenSymbol} Balance</p>
           <p className="font-mono tabular-nums text-2xl sm:text-3xl font-semibold text-white">
             {formatTokenAmount(profile.miningTokenBalance)}
           </p>
           <p className="text-xs text-slate-400 truncate">
-            {miningTokenSymbol} Coin · Separate from {gramSymbol}
+            Task earned: {formatTokenAmount(profile.taskRoxenBalance)} {miningTokenSymbol}
           </p>
         </div>
 
@@ -135,9 +353,129 @@ export function MiningView({
           <p className="text-xs text-slate-400">
             {isMiningActive
               ? `${progression.directReferralsRemaining} more direct partner(s)`
-              : `Requires ${DUO_ACTIVATION_PRICE} ${gramSymbol} DUO activation`}
+              : `Requires ${DUO_ACTIVATION_PRICE} ${gramSymbol} DUO`}
           </p>
         </div>
+      </section>
+
+      {/* Tasks & Rewards Section */}
+      <section className="roxen-glass rounded-2xl p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="font-display text-lg font-semibold text-white flex items-center gap-2">
+              <ListChecks className="w-5 h-5 text-[#00F0FF]" />
+              <span>Tasks &amp; {miningTokenSymbol} Rewards</span>
+            </h2>
+            <p className="text-xs text-slate-400">
+              Complete official ROXEN tasks and submit verification for admin approval.
+            </p>
+          </div>
+          <span className="text-xs font-mono tabular-nums text-cyan-200">
+            {tasks.length} active task(s)
+          </span>
+        </div>
+
+        {taskFeedback && (
+          <div
+            className={`rounded-xl p-3.5 text-xs border ${
+              taskFeedback.type === 'error'
+                ? 'border-rose-500/40 bg-rose-950/35 text-rose-200'
+                : 'border-emerald-400/40 bg-emerald-950/25 text-emerald-200'
+            }`}
+          >
+            {taskFeedback.text}
+          </div>
+        )}
+
+        {tasks.length === 0 ? (
+          <p className="py-6 text-center text-sm text-slate-400">
+            No active tasks published by Admin right now.
+          </p>
+        ) : (
+          <div className="space-y-3">
+            {tasks.map((task) => {
+              const sub = submissionByTaskId.get(task.id);
+              const blockedByDuo = task.requiresDuo && !isMiningActive;
+              return (
+                <div
+                  key={task.id}
+                  className="rounded-xl bg-[#050824]/85 border border-cyan-400/20 p-4 space-y-3"
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-sm font-semibold text-white">{task.title}</p>
+                        {task.requiresDuo && (
+                          <span className="text-[11px] font-mono text-amber-300">DUO Required</span>
+                        )}
+                      </div>
+                      {task.description && (
+                        <p className="text-xs text-slate-300">{task.description}</p>
+                      )}
+                    </div>
+                    <span className="font-mono tabular-nums text-sm font-semibold text-[#34F5B5] shrink-0">
+                      +{formatTokenAmount(task.rewardRoxen)} {miningTokenSymbol}
+                    </span>
+                  </div>
+
+                  {sub ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-2 border-t border-cyan-400/10">
+                      <span
+                        className={`font-semibold ${
+                          sub.status === 'APPROVED'
+                            ? 'text-emerald-300'
+                            : sub.status === 'REJECTED'
+                              ? 'text-rose-300'
+                              : 'text-cyan-300'
+                        }`}
+                      >
+                        Submission Status: {sub.status}
+                      </span>
+                      {sub.reviewNotes && <span className="text-slate-400">{sub.reviewNotes}</span>}
+                    </div>
+                  ) : (
+                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-2 border-t border-cyan-400/10">
+                      {task.actionUrl && (
+                        <button
+                          type="button"
+                          onClick={() => openExternalSafe(task.actionUrl)}
+                          className="min-h-[38px] px-3.5 rounded-lg border border-cyan-400/30 text-xs font-medium text-cyan-200 hover:text-white inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+                        >
+                          <span>Open Link</span>
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      <input
+                        type="text"
+                        placeholder="Optional handle or note"
+                        value={proofMap[task.id] || ''}
+                        onChange={(e) =>
+                          setProofMap((prev) => ({ ...prev, [task.id]: e.target.value }))
+                        }
+                        className="flex-1 min-h-[38px] px-3 rounded-lg bg-[#04061E] border border-cyan-400/20 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-300"
+                      />
+                      <button
+                        type="button"
+                        disabled={blockedByDuo || submittingTaskId === task.id}
+                        onClick={() => void handleTaskSubmit(task)}
+                        className="roxen-btn-magenta min-h-[38px] px-4 rounded-lg text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 disabled:opacity-45 cursor-pointer shrink-0"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        <span>
+                          {submittingTaskId === task.id
+                            ? 'Submitting...'
+                            : blockedByDuo
+                              ? 'DUO Required'
+                              : 'Submit'}
+                        </span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
       </section>
 
       {/* Direct Referral Progress Card */}
@@ -167,14 +505,11 @@ export function MiningView({
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
-          <span>
-            Only direct referrals count. Indirect team members do not count toward NFT Mining
-            levels.
-          </span>
+          <span>Only direct referrals count toward NFT Mining levels.</span>
           <span>
             {platformConfig?.miningTokenNetwork
-              ? `${miningTokenSymbol} Coin Network: ${platformConfig.miningTokenNetwork}`
-              : `${miningTokenSymbol} Coin contract pending Admin configuration`}
+              ? `${miningTokenSymbol} Network: ${platformConfig.miningTokenNetwork}`
+              : `${miningTokenSymbol} Jetton Master pending Admin configuration`}
           </span>
         </div>
 
@@ -236,10 +571,10 @@ export function MiningView({
         </div>
       </section>
 
-      {/* Mining History */}
+      {/* Mining & Claim History */}
       <section className="roxen-glass rounded-2xl p-6 space-y-4">
         <div className="flex items-center justify-between">
-          <h2 className="font-display text-lg font-semibold text-white">Mining History</h2>
+          <h2 className="font-display text-lg font-semibold text-white">Mining &amp; Task History</h2>
           <span className="text-xs font-mono tabular-nums text-slate-400">
             {miningHistory.length} record(s)
           </span>
@@ -247,7 +582,7 @@ export function MiningView({
 
         {miningHistory.length === 0 ? (
           <p className="py-8 text-center text-sm text-slate-400">
-            No mining accruals or NFT level unlocks recorded yet.
+            No mining accruals, claims, or task rewards recorded yet.
           </p>
         ) : (
           <div className="overflow-x-auto">
@@ -294,8 +629,7 @@ export function MiningView({
             </h2>
             <p className="text-xs text-slate-400">
               Proportional pool share: (Your eligible {miningTokenSymbol} ÷ Total eligible{' '}
-              {miningTokenSymbol}) × Available {gramSymbol} distribution. No fixed exchange rate is
-              guaranteed.
+              {miningTokenSymbol}) × Available {gramSymbol} distribution.
             </p>
           </div>
           {rewardPool && (
@@ -369,7 +703,7 @@ export function MiningView({
         )}
       </section>
 
-      {/* Referral Airdrop Entitlements (Clearly Separate from NFT Mining) */}
+      {/* Referral Airdrop Entitlements */}
       <section className="roxen-glass rounded-2xl p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-display text-lg font-semibold text-white flex items-center gap-2">
@@ -386,8 +720,7 @@ export function MiningView({
         </div>
         {activeCampaigns.length === 0 ? (
           <p className="text-xs text-slate-400">
-            No active referral airdrop campaigns right now. Campaign eligibility rules and per-referral
-            allocations are configured strictly by Admin.
+            No active referral airdrop campaigns right now.
           </p>
         ) : (
           <div className="divide-y divide-cyan-400/15">

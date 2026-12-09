@@ -1,5 +1,5 @@
 export default [
   {
-    ignores: ['dist/**/*', 'dist-user/**/*', 'dist-admin/**/*', 'node_modules/**/*', 'supabase/**/*'],
+    ignores: ['dist/**/*', 'dist-user/**/*', 'dist-admin/**/*', 'node_modules/**/*', '.wrangler/**/*'],
   },
 ];

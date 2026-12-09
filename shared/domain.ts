@@ -44,8 +44,6 @@ export const DEFAULT_EMPTY_PLATFORM_CONFIG: Omit<PlatformConfig, 'updatedAt' | '
   miningTokenDecimals: null,
   miningTokenSupply: '',
   miningTokenNetwork: '',
-  withdrawalMinXrock: null,
-  withdrawalMinMiningToken: null,
 };
 
 export interface NftLevelRequirement {
@@ -177,14 +175,14 @@ export function collectDownstreamDescendants(
 
 export function getMissingBlockchainConfig(config: PlatformConfig | null): string[] {
   const missing: string[] = [];
-  if (!config?.networkName?.trim()) missing.push('Blockchain Network Name');
-  if (!config?.chainId?.trim()) missing.push('Chain ID');
-  if (!config?.rpcUrl?.trim()) missing.push('RPC Endpoint URL');
-  if (!config?.xrockContractAddress?.trim()) missing.push('GRAM Token Contract Address');
+  if (!config?.rpcUrl?.trim()) missing.push('TON API Endpoint URL');
+  if (!config?.xrockContractAddress?.trim()) missing.push('GRAM Jetton Master Address');
   if (config?.xrockDecimals === null || config?.xrockDecimals === undefined) {
     missing.push('GRAM Token Decimals');
   }
-  if (!config?.treasuryWalletAddress?.trim()) missing.push('Treasury Receiver Wallet Address');
+  if (!config?.treasuryWalletAddress?.trim() && !config?.duoContractAddress?.trim()) {
+    missing.push('Admin Protocol Wallet or DUO Smart Contract Address');
+  }
   return missing;
 }
 
@@ -231,7 +229,9 @@ export function formatTransactionType(type: TransactionType): string {
     [TransactionType.ADMIN_POOL_ALLOCATION]: 'NFT Mining Pool Share',
     [TransactionType.UNALLOCATED_UPLINE_HOLD]: 'Unallocated Upline Hold',
     [TransactionType.MINING_ACCRUAL]: 'Mining Accrual',
+    [TransactionType.NFT_MINING_CLAIM]: 'NFT Mining Reward Claim',
     [TransactionType.NFT_LEVEL_UNLOCK]: 'NFT Level Unlock',
+    [TransactionType.TASK_REWARD]: 'Task Reward',
     [TransactionType.AIRDROP_ALLOCATION]: 'Airdrop Allocation',
     [TransactionType.AIRDROP_CLAIM]: 'Airdrop Claim',
     [TransactionType.XROCK_REWARD]: 'GRAM Reward',
@@ -259,19 +259,37 @@ export function validateImageFile(file: File): string | null {
   return null;
 }
 
-export function buildReferralUrl(userId: number): string {
-  if (typeof window === 'undefined') return `https://roxen.com/?ref=${userId}`;
-  const origin = window.location.origin;
-  return `${origin}/?ref=${userId}`;
+export function buildReferralUrl(userId: number, botUsername?: string | null): string {
+  const cleanBot = (botUsername || '').trim().replace(/^@/, '');
+  if (cleanBot) {
+    return `https://t.me/${cleanBot}?startapp=ref_${userId}`;
+  }
+  if (typeof window === 'undefined') return `https://roxen.app/?ref=${userId}`;
+  return `${window.location.origin}/?ref=${userId}`;
 }
 
 export function parseReferralParam(): number | null {
   if (typeof window === 'undefined') return null;
+  const tgStart = window.Telegram?.WebApp?.initDataUnsafe?.start_param?.trim() || '';
   const params = new URLSearchParams(window.location.search);
-  const raw = params.get('ref');
-  if (!raw || !/^[0-9]{1,12}$/.test(raw.trim())) return null;
-  const parsed = Number.parseInt(raw.trim(), 10);
-  return Number.isInteger(parsed) && parsed >= 1 ? parsed : null;
+  const candidates = [
+    tgStart,
+    params.get('tgWebAppStartParam') || '',
+    params.get('startapp') || '',
+    params.get('ref') || '',
+  ];
+
+  for (const rawCandidate of candidates) {
+    const clean = rawCandidate.trim();
+    if (!clean) continue;
+    const match = /^(?:ref_)?([0-9]{1,12})$/i.exec(clean);
+    if (!match) continue;
+    const parsed = Number.parseInt(match[1], 10);
+    if (Number.isInteger(parsed) && parsed >= 1) {
+      return parsed;
+    }
+  }
+  return null;
 }
 
 export function buildExplorerTxUrl(explorerUrl?: string, txHash?: string): string | null {

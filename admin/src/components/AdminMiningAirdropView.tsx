@@ -1,11 +1,29 @@
-import { useState } from 'react';
-import { Gift, Pickaxe, Play, Plus, RefreshCw, Save } from 'lucide-react';
-import { formatTokenAmount, getNftLevelTable } from '@shared/domain';
+import { useEffect, useState } from 'react';
 import {
+  Clock3,
+  ExternalLink,
+  Gift,
+  Pickaxe,
+  Play,
+  Plus,
+  RefreshCw,
+  Save,
+  Wallet,
+} from 'lucide-react';
+import {
+  buildExplorerTxUrl,
+  formatTimestamp,
+  formatTokenAmount,
+  getNftLevelTable,
+  shortenAddress,
+  shortenHash,
+} from '@shared/domain';
+import {
+  type AdminMiningDashboardData,
   recalculateAirdropAllocations,
   runMiningAccrualCycle,
+  saveAdminMiningSettings,
   saveAirdropCampaign,
-  saveMiningRates,
 } from '@shared/services/adminService';
 import {
   type AirdropCampaign,
@@ -17,6 +35,7 @@ import {
 interface AdminMiningAirdropViewProps {
   platformConfig: PlatformConfig | null;
   miningRates: MiningRatesConfig | null;
+  miningDashboard: AdminMiningDashboardData | null;
   campaigns: AirdropCampaign[];
   onRefresh: () => Promise<void>;
 }
@@ -24,6 +43,7 @@ interface AdminMiningAirdropViewProps {
 export function AdminMiningAirdropView({
   platformConfig,
   miningRates,
+  miningDashboard,
   campaigns,
   onRefresh,
 }: AdminMiningAirdropViewProps) {
@@ -37,10 +57,38 @@ export function AdminMiningAirdropView({
     }
     return initial;
   });
+
+  const [poolAllocation, setPoolAllocation] = useState(
+    String(platformConfig?.miningPoolAllocation ?? miningDashboard?.accounting.miningPoolAllocation ?? 0),
+  );
+  const [rewardAmount, setRewardAmount] = useState(
+    String(platformConfig?.miningRewardAmount ?? miningDashboard?.accounting.miningRewardAmount ?? 50),
+  );
+  const [durationDays, setDurationDays] = useState(
+    String(platformConfig?.miningDurationDays ?? miningDashboard?.accounting.miningDurationDays ?? 30),
+  );
+  const [maxRewardPerUser, setMaxRewardPerUser] = useState(
+    String(platformConfig?.miningMaxRewardPerUser ?? miningDashboard?.accounting.maxRewardPerUser ?? 50),
+  );
+  const [miningPaused, setMiningPaused] = useState(
+    Boolean(platformConfig?.miningPaused ?? miningDashboard?.accounting.miningPaused),
+  );
+
+  useEffect(() => {
+    if (miningDashboard?.accounting) {
+      setPoolAllocation(String(miningDashboard.accounting.miningPoolAllocation));
+      setRewardAmount(String(miningDashboard.accounting.miningRewardAmount));
+      setDurationDays(String(miningDashboard.accounting.miningDurationDays));
+      setMaxRewardPerUser(String(miningDashboard.accounting.maxRewardPerUser));
+      setMiningPaused(Boolean(miningDashboard.accounting.miningPaused));
+    }
+  }, [miningDashboard]);
+
+  const [savingMiningCfg, setSavingMiningCfg] = useState(false);
   const [savingRates, setSavingRates] = useState(false);
   const [runningAccrual, setRunningAccrual] = useState(false);
 
-  // New Airdrop campaign form (no invented fixed amounts)
+  // New Airdrop campaign form
   const [title, setTitle] = useState('');
   const [tokenSymbol, setTokenSymbol] = useState('');
   const [allocationPerReferral, setAllocationPerReferral] = useState('');
@@ -59,6 +107,33 @@ export function AdminMiningAirdropView({
 
   const miningSymbol = platformConfig?.miningTokenSymbol?.trim() || 'ROXEN';
   const levelRows = getNftLevelTable(levelCount);
+  const liveWallet = miningDashboard?.liveProtocolWallet;
+  const accounting = miningDashboard?.accounting;
+  const sessions = miningDashboard?.sessions || [];
+
+  const handleSaveCycleSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFeedback(null);
+    setSavingMiningCfg(true);
+    try {
+      await saveAdminMiningSettings({
+        miningPoolAllocation: Math.max(0, Number.parseFloat(poolAllocation || '0') || 0),
+        miningRewardAmount: Math.max(0, Number.parseFloat(rewardAmount || '0') || 0),
+        miningDurationDays: Math.max(1, Math.min(365, Number.parseInt(durationDays || '30', 10) || 30)),
+        miningMaxRewardPerUser: Math.max(0, Number.parseFloat(maxRewardPerUser || '0') || 0),
+        miningPaused,
+      });
+      setFeedback({ type: 'success', text: '30-Day NFT Mining cycle controls updated in D1.' });
+      await onRefresh();
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Unable to save cycle controls.',
+      });
+    } finally {
+      setSavingMiningCfg(false);
+    }
+  };
 
   const handleSaveRates = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -76,7 +151,7 @@ export function AdminMiningAirdropView({
     }
     setSavingRates(true);
     try {
-      await saveMiningRates(parsed);
+      await saveAdminMiningSettings({ rates: parsed });
       setFeedback({
         type: 'success',
         text: `Saved daily mining rates for ${Object.keys(parsed).length} NFT level(s).`,
@@ -191,15 +266,18 @@ export function AdminMiningAirdropView({
     }
   };
 
+  const inputClass =
+    'w-full min-h-[40px] px-3 rounded-xl bg-[#050824] border border-cyan-400/25 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-300';
+
   return (
     <div className="space-y-8">
       <div className="space-y-1">
         <h1 className="font-display text-2xl sm:text-3xl font-bold text-white">
-          Mining Rates &amp; Airdrop Campaigns
+          NFT Mining, On-Chain Balances &amp; Airdrops
         </h1>
         <p className="text-sm text-slate-400">
-          Configure owner-supplied 24-hour NFT mining rates (no invented defaults) and manage
-          referral-based airdrop campaigns separately from NFT mining.
+          Inspect live Protocol Wallet on-chain balances separately from Cloudflare D1 accounting,
+          configure the 30-day Asia/Dhaka countdown rewards, and manage Airdrops.
         </p>
       </div>
 
@@ -215,6 +293,214 @@ export function AdminMiningAirdropView({
         </div>
       )}
 
+      {/* Live Protocol Wallet On-Chain Balance vs D1 Accounting */}
+      <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="roxen-glass rounded-2xl p-6 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-display text-lg font-semibold text-white flex items-center gap-2">
+              <Wallet className="w-4 h-4 text-[#00F0FF]" />
+              Live On-Chain Protocol Wallet
+            </h2>
+            <span className="text-[11px] font-mono text-cyan-200/80">
+              {liveWallet?.configured ? shortenAddress(liveWallet.walletAddress) : 'Unconfigured'}
+            </span>
+          </div>
+
+          {liveWallet?.error && (
+            <p className="text-xs text-amber-300 bg-amber-950/30 border border-amber-400/25 rounded-xl p-3">
+              {liveWallet.error}
+            </p>
+          )}
+
+          <div className="grid grid-cols-3 gap-3">
+            <div className="rounded-xl bg-[#050824]/80 border border-cyan-400/15 p-3">
+              <p className="text-[11px] text-slate-400">TON Balance</p>
+              <p className="font-mono text-base font-semibold text-white mt-0.5">
+                {liveWallet?.tonBalance !== null && liveWallet?.tonBalance !== undefined
+                  ? formatTokenAmount(liveWallet.tonBalance, 4)
+                  : '—'}
+              </p>
+            </div>
+            <div className="rounded-xl bg-[#050824]/80 border border-cyan-400/15 p-3">
+              <p className="text-[11px] text-slate-400">GRAM Jetton</p>
+              <p className="font-mono text-base font-semibold text-cyan-300 mt-0.5">
+                {liveWallet?.gramBalance !== null && liveWallet?.gramBalance !== undefined
+                  ? formatTokenAmount(liveWallet.gramBalance, 4)
+                  : '—'}
+              </p>
+            </div>
+            <div className="rounded-xl bg-[#050824]/80 border border-cyan-400/15 p-3">
+              <p className="text-[11px] text-slate-400">{miningSymbol} Jetton</p>
+              <p className="font-mono text-base font-semibold text-emerald-300 mt-0.5">
+                {liveWallet?.roxenBalance !== null && liveWallet?.roxenBalance !== undefined
+                  ? formatTokenAmount(liveWallet.roxenBalance, 4)
+                  : '—'}
+              </p>
+            </div>
+          </div>
+          <p className="text-[11px] text-slate-500 font-mono truncate">
+            Source: {liveWallet?.endpointUrl || 'Configure TON API Endpoint in Settings'}
+          </p>
+        </div>
+
+        {/* 30-Day Mining Cycle & Reward Controls */}
+        <form onSubmit={(e) => void handleSaveCycleSettings(e)} className="roxen-glass rounded-2xl p-6 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-display text-lg font-semibold text-white flex items-center gap-2">
+              <Clock3 className="w-4 h-4 text-[#FF2BD6]" />
+              30-Day Cycle Accounting &amp; Controls
+            </h2>
+            <span className="text-xs font-mono text-slate-400">
+              {accounting?.activeSessions ?? 0} session(s)
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+            <div>
+              <label className="block text-slate-400 mb-1">Pool Allocation</label>
+              <input
+                type="number"
+                step="any"
+                min="0"
+                value={poolAllocation}
+                onChange={(e) => setPoolAllocation(e.target.value)}
+                className={`${inputClass} font-mono`}
+              />
+            </div>
+            <div>
+              <label className="block text-slate-400 mb-1">Cycle Reward ({miningSymbol})</label>
+              <input
+                type="number"
+                step="any"
+                min="0"
+                value={rewardAmount}
+                onChange={(e) => setRewardAmount(e.target.value)}
+                className={`${inputClass} font-mono`}
+              />
+            </div>
+            <div>
+              <label className="block text-slate-400 mb-1">Duration (Days)</label>
+              <input
+                type="number"
+                min="1"
+                max="365"
+                value={durationDays}
+                onChange={(e) => setDurationDays(e.target.value)}
+                className={`${inputClass} font-mono`}
+              />
+            </div>
+            <div>
+              <label className="block text-slate-400 mb-1">Max / User</label>
+              <input
+                type="number"
+                step="any"
+                min="0"
+                value={maxRewardPerUser}
+                onChange={(e) => setMaxRewardPerUser(e.target.value)}
+                className={`${inputClass} font-mono`}
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={miningPaused}
+                onChange={(e) => setMiningPaused(e.target.checked)}
+              />
+              Pause NFT Mining Countdown &amp; Claims
+            </label>
+            <button
+              type="submit"
+              disabled={savingMiningCfg}
+              className="roxen-primary-btn min-h-[38px] px-4 rounded-xl text-xs font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Save className="w-3.5 h-3.5" />
+              {savingMiningCfg ? 'Saving...' : 'Save Cycle Controls'}
+            </button>
+          </div>
+          <p className="text-[11px] text-slate-400 font-mono">
+            D1 Accounting: Mined {formatTokenAmount(accounting?.totalMined ?? 0)} {miningSymbol} ·
+            Claimed {formatTokenAmount(accounting?.totalClaimed ?? 0)} · Remaining Pool{' '}
+            {formatTokenAmount(accounting?.remainingPool ?? 0)}
+          </p>
+        </form>
+      </section>
+
+      {/* Active User 30-Day Mining Sessions */}
+      {sessions.length > 0 && (
+        <section className="roxen-glass rounded-2xl p-6 space-y-4">
+          <h2 className="font-display text-lg font-semibold text-white">
+            User Mining Sessions &amp; Claim Status ({sessions.length})
+          </h2>
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm text-left">
+              <thead>
+                <tr className="border-b border-cyan-400/15 text-xs text-slate-400">
+                  <th className="py-2.5 pr-4 font-medium">Member</th>
+                  <th className="py-2.5 pr-4 font-medium">Cycle</th>
+                  <th className="py-2.5 pr-4 font-medium">Asia/Dhaka Countdown</th>
+                  <th className="py-2.5 pr-4 font-medium text-right">Reward</th>
+                  <th className="py-2.5 pr-4 font-medium">Status</th>
+                  <th className="py-2.5 font-medium text-right">Claim Tx / Ended</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-cyan-400/10">
+                {sessions.slice(0, 50).map((s) => {
+                  const link = buildExplorerTxUrl(platformConfig?.explorerUrl, s.claimTxHash);
+                  return (
+                    <tr key={s.id}>
+                      <td className="py-2.5 pr-4 text-xs text-white whitespace-nowrap">
+                        <span className="font-mono text-violet-200">#{s.memberId}</span>{' '}
+                        {s.displayName}
+                      </td>
+                      <td className="py-2.5 pr-4 font-mono text-xs text-slate-400 whitespace-nowrap">
+                        #{s.cycleNumber} ({s.durationDays}d)
+                      </td>
+                      <td className="py-2.5 pr-4 font-mono text-xs text-cyan-300 whitespace-nowrap">
+                        {s.countdown.displayText}
+                      </td>
+                      <td className="py-2.5 pr-4 text-right font-mono text-xs text-white whitespace-nowrap">
+                        {formatTokenAmount(s.rewardAmount)} {miningSymbol}
+                      </td>
+                      <td className="py-2.5 pr-4 text-xs whitespace-nowrap">
+                        <span
+                          className={
+                            s.status === 'CLAIMED'
+                              ? 'text-emerald-300'
+                              : s.status === 'CLAIMABLE'
+                                ? 'text-amber-300'
+                                : 'text-cyan-200'
+                          }
+                        >
+                          {s.status}
+                        </span>
+                      </td>
+                      <td className="py-2.5 text-right font-mono text-xs text-slate-400 whitespace-nowrap">
+                        {link ? (
+                          <a
+                            href={link}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 text-sky-300 hover:underline"
+                          >
+                            {shortenHash(s.claimTxHash)}
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        ) : (
+                          formatTimestamp(s.endAt)
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
       {/* NFT Level Daily Mining Rates */}
       <form onSubmit={(e) => void handleSaveRates(e)} className="roxen-glass rounded-2xl p-6 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
@@ -224,7 +510,7 @@ export function AdminMiningAirdropView({
               Daily Mining Rates ({miningSymbol} / 24h)
             </h2>
             <p className="text-xs text-slate-400">
-              Leave blank for unconfigured levels. Executed server-side via Supabase Edge Functions.
+              Leave blank for unconfigured levels. Executed server-side via Cloudflare Worker API.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
@@ -316,7 +602,7 @@ export function AdminMiningAirdropView({
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder="e.g. Community Referral Airdrop"
-                className="w-full min-h-[40px] px-3 rounded-xl bg-[#050824] border border-cyan-400/25 text-white"
+                className={inputClass}
               />
             </div>
             <div className="grid grid-cols-2 gap-3">
@@ -326,8 +612,8 @@ export function AdminMiningAirdropView({
                   type="text"
                   value={tokenSymbol}
                   onChange={(e) => setTokenSymbol(e.target.value)}
-                  placeholder="Configured token"
-                  className="w-full min-h-[40px] px-3 rounded-xl bg-[#050824] border border-cyan-400/25 text-white font-mono"
+                  placeholder="ROXEN"
+                  className={`${inputClass} font-mono`}
                 />
               </div>
               <div>
@@ -339,7 +625,7 @@ export function AdminMiningAirdropView({
                   value={allocationPerReferral}
                   onChange={(e) => setAllocationPerReferral(e.target.value)}
                   placeholder="Optional"
-                  className="w-full min-h-[40px] px-3 rounded-xl bg-[#050824] border border-cyan-400/25 text-white font-mono"
+                  className={`${inputClass} font-mono`}
                 />
               </div>
             </div>
@@ -351,7 +637,7 @@ export function AdminMiningAirdropView({
                   min="0"
                   value={minDirectReferrals}
                   onChange={(e) => setMinDirectReferrals(e.target.value)}
-                  className="w-full min-h-[40px] px-3 rounded-xl bg-[#050824] border border-cyan-400/25 text-white font-mono"
+                  className={`${inputClass} font-mono`}
                 />
               </div>
               <div>
@@ -359,7 +645,7 @@ export function AdminMiningAirdropView({
                 <select
                   value={status}
                   onChange={(e) => setStatus(e.target.value as CampaignStatus)}
-                  className="w-full min-h-[40px] px-3 rounded-xl bg-[#050824] border border-cyan-400/25 text-white"
+                  className={inputClass}
                 >
                   <option value={CampaignStatus.DRAFT}>DRAFT</option>
                   <option value={CampaignStatus.ACTIVE}>ACTIVE</option>
@@ -374,7 +660,7 @@ export function AdminMiningAirdropView({
                   type="date"
                   value={startDate}
                   onChange={(e) => setStartDate(e.target.value)}
-                  className="w-full min-h-[40px] px-3 rounded-xl bg-[#050824] border border-cyan-400/25 text-white"
+                  className={inputClass}
                 />
               </div>
               <div>
@@ -383,7 +669,7 @@ export function AdminMiningAirdropView({
                   type="date"
                   value={endDate}
                   onChange={(e) => setEndDate(e.target.value)}
-                  className="w-full min-h-[40px] px-3 rounded-xl bg-[#050824] border border-cyan-400/25 text-white"
+                  className={inputClass}
                 />
               </div>
             </div>
@@ -402,7 +688,7 @@ export function AdminMiningAirdropView({
                 rows={2}
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
-                placeholder="Eligibility details (no guaranteed monetary value)"
+                placeholder="Eligibility details"
                 className="w-full p-3 rounded-xl bg-[#050824] border border-cyan-400/25 text-xs text-white"
               />
             </div>

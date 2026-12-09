@@ -4,7 +4,8 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite --port=3000 --host=0.0.0.0",
+    "dev": "tsx server.ts",
+    "start": "tsx server.ts",
     "dev:user": "vite --config user/vite.config.ts --port=3001 --host=0.0.0.0",
     "dev:admin": "vite --config admin/vite.config.ts --port=3002 --host=0.0.0.0",
     "build": "vite build",
@@ -13,14 +14,16 @@
     "build:all": "npm run build:user && npm run build:admin",
     "preview": "vite preview",
     "clean": "rm -rf dist dist-user dist-admin server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test": "bun test worker/tests"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
-    "@supabase/supabase-js": "^2.120.0",
     "@tailwindcss/vite": "^4.3.3",
+    "@ton/core": "^0.63.1",
     "@tonconnect/ui": "^6.2.1",
     "@vitejs/plugin-react": "^6.1.1",
+    "buffer": "^6.0.3",
     "dotenv": "^17.2.3",
     "eslint": "^10.16.0",
     "express": "^4.21.2",

@@ -1,32 +1,31 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { User } from '@supabase/supabase-js';
 import { Home, Pickaxe, ShieldAlert, User as UserIcon, Users } from 'lucide-react';
-import {
-  connectTonWallet,
-  disconnectTonWallet,
-  type TonWalletOption,
-} from '@shared/blockchain';
+import { getUserSessionToken, setUserSessionToken } from '@shared/api';
 import { RoxenMark, UserAvatar } from '@shared/components/RoxenMark';
-import { SupabaseSetupScreen } from '@shared/components/SupabaseSetupScreen';
-import { mapAppSettingsRow, mapProfileRow, type DbRow } from '@shared/mappers';
+import { buildReferralUrl, parseReferralParam } from '@shared/domain';
 import {
-  fetchActiveAirdropCampaigns,
+  authenticateWithTelegram,
+  fetchCurrentUserProfile,
   fetchDownstreamTeam,
+  fetchDuoActivationStatus,
+  fetchNftMiningStatus,
   fetchPublicPlatformData,
-  fetchUserProfile,
-  fetchUserRewardPayouts,
+  fetchUserTasks,
   fetchUserTransactions,
-  registerUserAtomically,
-  verifyTonWalletLogin,
+  logoutUserSession,
 } from '@shared/services/userService';
-import { isSupabaseConfigured, supabase } from '@shared/supabase';
+import { getTelegramInitData, initTelegramMiniApp } from '@shared/telegram';
 import {
   AccountStatus,
   type AirdropCampaign,
+  DuoStatus,
   type MiningRatesConfig,
+  type NftMiningStatusPayload,
   type PlatformConfig,
   type RewardPayout,
   type RewardPoolConfig,
+  type TaskItem,
+  type TaskSubmissionItem,
   type TransactionRecord,
   type UserProfile,
 } from '@shared/types';
@@ -46,20 +45,10 @@ const NAV_ITEMS: Array<{ id: UserTab; label: string; icon: typeof Home }> = [
 ];
 
 export function UserApp() {
-  if (!isSupabaseConfigured || !supabase) {
-    return <SupabaseSetupScreen scopeLabel="User Website" />;
-  }
-
-  return <ConfiguredUserApp />;
-}
-
-function ConfiguredUserApp() {
-  const client = supabase!;
   const [authReady, setAuthReady] = useState(false);
-  const [authUser, setAuthUser] = useState<User | null>(null);
-  const [profileLoading, setProfileLoading] = useState(true);
+  const [authBusy, setAuthBusy] = useState(false);
   const [profile, setProfile] = useState<UserProfile | null>(null);
-  const [pendingWalletAddress, setPendingWalletAddress] = useState<string | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
 
   const [platformConfig, setPlatformConfig] = useState<PlatformConfig | null>(null);
   const [miningRates, setMiningRates] = useState<MiningRatesConfig | null>(null);
@@ -67,252 +56,171 @@ function ConfiguredUserApp() {
   const [activeCampaigns, setActiveCampaigns] = useState<AirdropCampaign[]>([]);
 
   const [downstreamMembers, setDownstreamMembers] = useState<UserProfile[]>([]);
+  const [referralLink, setReferralLink] = useState('');
   const [teamLoading, setTeamLoading] = useState(false);
+
   const [transactions, setTransactions] = useState<TransactionRecord[]>([]);
   const [rewardPayouts, setRewardPayouts] = useState<RewardPayout[]>([]);
+  const [miningStatus, setMiningStatus] = useState<NftMiningStatusPayload | null>(null);
+  const [tasks, setTasks] = useState<TaskItem[]>([]);
+  const [taskSubmissions, setTaskSubmissions] = useState<TaskSubmissionItem[]>([]);
 
   const [activeTab, setActiveTab] = useState<UserTab>('home');
-  const [busyWallet, setBusyWallet] = useState<TonWalletOption | null>(null);
-  const [registerBusy, setRegisterBusy] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
 
-  // Load public platform branding/config once on boot
+  const telegramInitData = getTelegramInitData();
+
+  const attemptTelegramAuth = useCallback(async () => {
+    const initData = getTelegramInitData();
+    const existingToken = getUserSessionToken();
+
+    setAuthError(null);
+    setAuthBusy(true);
+
+    try {
+      if (initData) {
+        const res = await authenticateWithTelegram({
+          initData,
+          referralMemberId: parseReferralParam(),
+        });
+        setProfile(res.profile);
+        return;
+      }
+
+      if (existingToken) {
+        try {
+          const loaded = await fetchCurrentUserProfile();
+          setProfile(loaded);
+          return;
+        } catch {
+          setUserSessionToken(null);
+        }
+      }
+
+      setProfile(null);
+    } catch (err) {
+      setUserSessionToken(null);
+      setProfile(null);
+      setAuthError(
+        err instanceof Error ? err.message : 'Unable to authenticate with Telegram Mini App.',
+      );
+    } finally {
+      setAuthBusy(false);
+      setAuthReady(true);
+    }
+  }, []);
+
   useEffect(() => {
+    initTelegramMiniApp();
+
     void (async () => {
       try {
         const pub = await fetchPublicPlatformData();
         if (pub.platformConfig) setPlatformConfig(pub.platformConfig);
         if (pub.miningRates) setMiningRates(pub.miningRates);
         if (pub.rewardPool) setRewardPool(pub.rewardPool);
+        setActiveCampaigns(pub.activeCampaigns);
       } catch {
-        // Default platform settings remain active
+        // Default state stays active until settings load
       }
+      await attemptTelegramAuth();
     })();
-  }, []);
-
-  // Supabase auth session lifecycle
-  useEffect(() => {
-    let mounted = true;
-    void client.auth.getSession().then(({ data }) => {
-      if (!mounted) return;
-      const user = data.session?.user ?? null;
-      setAuthUser(user);
-      setAuthReady(true);
-      if (!user) {
-        setProfile(null);
-        setProfileLoading(false);
-      } else {
-        const appMeta = (user.app_metadata || {}) as Record<string, unknown>;
-        if (appMeta.verified_wallet_friendly) {
-          setPendingWalletAddress(String(appMeta.verified_wallet_friendly));
-        }
-        setProfileLoading(true);
-      }
-    });
-
-    const { data: sub } = client.auth.onAuthStateChange((_event, session) => {
-      const user = session?.user ?? null;
-      setAuthUser(user);
-      setAuthReady(true);
-      if (!user) {
-        setProfile(null);
-        setDownstreamMembers([]);
-        setTransactions([]);
-        setRewardPayouts([]);
-        setPendingWalletAddress(null);
-        setProfileLoading(false);
-      } else {
-        const appMeta = (user.app_metadata || {}) as Record<string, unknown>;
-        if (appMeta.verified_wallet_friendly) {
-          setPendingWalletAddress(String(appMeta.verified_wallet_friendly));
-        }
-        setProfileLoading(true);
-      }
-    });
-
-    return () => {
-      mounted = false;
-      sub.subscription.unsubscribe();
-    };
-  }, [client]);
-
-  const uid = authUser?.id ?? null;
-
-  // Fetch initial profile when authenticated
-  useEffect(() => {
-    if (!authReady || !uid) return;
-    let active = true;
-    void (async () => {
-      try {
-        const loaded = await fetchUserProfile(uid);
-        if (active) {
-          setProfile(loaded);
-        }
-      } catch (err) {
-        if (active) {
-          setAuthError(err instanceof Error ? err.message : 'Unable to load user profile.');
-        }
-      } finally {
-        if (active) {
-          setProfileLoading(false);
-        }
-      }
-    })();
-    return () => {
-      active = false;
-    };
-  }, [authReady, uid]);
+  }, [attemptTelegramAuth]);
 
   const loadUserData = useCallback(async () => {
-    if (!uid || !profile) return;
+    if (!getUserSessionToken()) return;
     setTeamLoading(true);
     try {
-      const [latestProfile, team, txs, payouts, pubData, camps] = await Promise.all([
-        fetchUserProfile(uid),
+      const [latestProfile, teamRes, txRes, pubData, miningRes, taskRes] = await Promise.all([
+        fetchCurrentUserProfile(),
         fetchDownstreamTeam(),
-        fetchUserTransactions(uid),
-        fetchUserRewardPayouts(uid),
+        fetchUserTransactions(),
         fetchPublicPlatformData(),
-        fetchActiveAirdropCampaigns(),
+        fetchNftMiningStatus(),
+        fetchUserTasks(),
       ]);
-      if (latestProfile) setProfile(latestProfile);
-      setDownstreamMembers(team);
-      setTransactions(txs);
-      setRewardPayouts(payouts);
+
+      setProfile(latestProfile);
+      setDownstreamMembers(teamRes.members);
+      setReferralLink(
+        teamRes.referralLink ||
+          buildReferralUrl(latestProfile.userId, pubData.platformConfig?.telegramBotUsername),
+      );
+      setTransactions(txRes.transactions);
+      setRewardPayouts(txRes.rewardPayouts);
+      setMiningStatus(miningRes);
+      setTasks(taskRes.tasks);
+      setTaskSubmissions(taskRes.submissions);
+
       if (pubData.platformConfig) setPlatformConfig(pubData.platformConfig);
       if (pubData.miningRates) setMiningRates(pubData.miningRates);
       if (pubData.rewardPool) setRewardPool(pubData.rewardPool);
-      setActiveCampaigns(camps);
+      setActiveCampaigns(pubData.activeCampaigns);
+    } catch (err) {
+      if (err instanceof Error && err.message.toLowerCase().includes('authentication')) {
+        setUserSessionToken(null);
+        setProfile(null);
+      }
     } finally {
       setTeamLoading(false);
     }
-  }, [uid, profile?.uid]);
+  }, []);
 
   useEffect(() => {
-    if (profile) {
+    if (profile?.uid) {
       void loadUserData();
     }
   }, [profile?.uid, loadUserData]);
 
-  // Supabase Realtime updates for profile, transactions, and global settings
+  // Automatic polling while DUO verification is pending on-chain
   useEffect(() => {
-    if (!uid || !profile) return;
-    const channel = client
-      .channel(`roxen-user-${uid}`)
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'profiles', filter: `id=eq.${uid}` },
-        (payload) => {
-          if (payload.new && typeof payload.new === 'object') {
-            setProfile(mapProfileRow(payload.new as DbRow));
+    if (!profile || profile.duoStatus !== DuoStatus.PENDING) return;
+    const timer = window.setInterval(() => {
+      void (async () => {
+        try {
+          const st = await fetchDuoActivationStatus();
+          if (st.duoStatus === DuoStatus.ACTIVE || st.duoStatus === DuoStatus.INACTIVE) {
+            await loadUserData();
           }
-        },
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'transactions', filter: `user_uuid=eq.${uid}` },
-        () => {
-          void fetchUserTransactions(uid).then(setTransactions).catch(() => undefined);
-        },
-      )
-      .on(
-        'postgres_changes',
-        { event: 'UPDATE', schema: 'public', table: 'app_settings', filter: `id=eq.global` },
-        (payload) => {
-          if (payload.new && typeof payload.new === 'object') {
-            const mapped = mapAppSettingsRow(payload.new as DbRow);
-            setPlatformConfig(mapped.platformConfig);
-            setMiningRates(mapped.miningRates);
-            setRewardPool(mapped.rewardPool);
-          }
-        },
-      )
-      .subscribe();
-
-    return () => {
-      void client.removeChannel(channel);
-    };
-  }, [client, uid, profile?.uid]);
-
-  const handleConnectTonWallet = async (preferredWallet: TonWalletOption) => {
-    setAuthError(null);
-    setBusyWallet(preferredWallet);
-    try {
-      const conn = await connectTonWallet(
-        preferredWallet,
-        true,
-        platformConfig?.walletConnectProjectId,
-        'LOGIN',
-      );
-      setPendingWalletAddress(conn.address);
-
-      const verified = await verifyTonWalletLogin({
-        rawAddress: conn.rawAddress,
-        friendlyAddress: conn.address,
-        publicKey: conn.publicKey,
-        tonProof: conn.tonProof,
-      });
-
-      if (verified.profile) {
-        setProfile(verified.profile);
-      }
-    } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Unable to connect TON wallet.');
-    } finally {
-      setBusyWallet(null);
-    }
-  };
-
-  const handleCompleteRegistration = async (refUserId: number | null) => {
-    if (!authUser) return;
-    setAuthError(null);
-    setRegisterBusy(true);
-    try {
-      const created = await registerUserAtomically({ referralUserId: refUserId });
-      setProfile(created);
-    } catch (err) {
-      setAuthError(
-        err instanceof Error ? err.message : 'Registration failed. Please try again.',
-      );
-    } finally {
-      setRegisterBusy(false);
-    }
-  };
+        } catch {
+          // Retry next interval
+        }
+      })();
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [profile?.duoStatus, loadUserData]);
 
   const handleSignOut = async () => {
-    await disconnectTonWallet();
-    await client.auth.signOut();
-    setPendingWalletAddress(null);
+    await logoutUserSession();
     setProfile(null);
+    setDownstreamMembers([]);
+    setTransactions([]);
+    setRewardPayouts([]);
+    setMiningStatus(null);
+    setTasks([]);
+    setTaskSubmissions([]);
     setActiveTab('home');
   };
 
   const brandName = platformConfig?.platformName || 'ROXEN';
 
-  if (!authReady || (authUser && profileLoading)) {
+  if (!authReady) {
     return (
       <div className="min-h-dvh flex flex-col items-center justify-center gap-4 text-slate-200">
         <RoxenMark logoUrl={platformConfig?.logoUrl} size={48} />
-        <p className="text-sm text-cyan-200/80">Loading {brandName}...</p>
+        <p className="text-sm text-cyan-200/80">Connecting {brandName} Telegram Mini App...</p>
       </div>
     );
   }
 
-  if (!authUser || !profile) {
+  if (!profile) {
     return (
       <AuthScreen
-        connectedWalletAddress={pendingWalletAddress}
-        needsRegistration={Boolean(authUser && !profile)}
-        isAuthenticated={Boolean(authUser)}
-        currentUid={authUser?.id ?? null}
         platformConfig={platformConfig}
-        busyWallet={busyWallet}
-        registerBusy={registerBusy}
+        hasTelegramInitData={Boolean(telegramInitData)}
+        authBusy={authBusy}
         error={authError}
         onClearError={() => setAuthError(null)}
-        onConnectTonWallet={handleConnectTonWallet}
-        onCompleteRegistration={handleCompleteRegistration}
-        onDisconnect={handleSignOut}
+        onRetryTelegramAuth={attemptTelegramAuth}
       />
     );
   }
@@ -324,7 +232,7 @@ function ConfiguredUserApp() {
           <ShieldAlert className="w-10 h-10 text-rose-400 mx-auto" />
           <h1 className="font-display text-2xl font-bold text-white">Account Suspended</h1>
           <p className="text-sm text-slate-200 leading-relaxed">
-            User ID <span className="font-mono text-cyan-300">{profile.userId}</span> (
+            Member ID <span className="font-mono text-cyan-300">{profile.userId}</span> (
             {profile.displayName}) has been suspended by an administrator. Please contact official{' '}
             {brandName} support.
           </p>
@@ -333,7 +241,7 @@ function ConfiguredUserApp() {
             onClick={() => void handleSignOut()}
             className="w-full min-h-[44px] rounded-full border border-cyan-400/30 text-sm font-medium text-white hover:bg-cyan-500/10 cursor-pointer"
           >
-            Disconnect Wallet
+            Sign Out
           </button>
         </div>
       </div>
@@ -407,6 +315,10 @@ function ConfiguredUserApp() {
             miningRates={miningRates}
             transactions={transactions}
             activeCampaigns={activeCampaigns}
+            referralLink={
+              referralLink ||
+              buildReferralUrl(profile.userId, platformConfig?.telegramBotUsername)
+            }
             onNavigate={setActiveTab}
             onRefresh={loadUserData}
           />
@@ -414,6 +326,11 @@ function ConfiguredUserApp() {
         {activeTab === 'team' && (
           <TeamView
             profile={profile}
+            platformConfig={platformConfig}
+            referralLink={
+              referralLink ||
+              buildReferralUrl(profile.userId, platformConfig?.telegramBotUsername)
+            }
             downstreamMembers={downstreamMembers}
             loading={teamLoading}
           />
@@ -424,10 +341,14 @@ function ConfiguredUserApp() {
             platformConfig={platformConfig}
             miningRates={miningRates}
             rewardPool={rewardPool}
+            miningStatus={miningStatus}
+            tasks={tasks}
+            taskSubmissions={taskSubmissions}
             transactions={transactions}
             rewardPayouts={rewardPayouts}
             activeCampaigns={activeCampaigns}
             onNavigateHome={() => setActiveTab('home')}
+            onRefresh={loadUserData}
           />
         )}
         {activeTab === 'profile' && (

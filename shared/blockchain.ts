@@ -1,3 +1,5 @@
+import './polyfills';
+import { Address, beginCell, toNano } from '@ton/core';
 import {
   CHAIN,
   THEME,
@@ -5,9 +7,8 @@ import {
   toUserFriendlyAddress,
   type Wallet,
 } from '@tonconnect/ui';
-import { DUO_ACTIVATION_PRICE, getMissingBlockchainConfig } from './domain';
-import { invokeEdgeFunction } from './supabase';
-import type { PlatformConfig, TonProofPayload } from './types';
+import { apiRequest } from './api';
+import type { TonProofPayload } from './types';
 
 export type TonWalletOption = 'tonkeeper' | 'telegram-wallet' | 'mytonwallet' | 'tonhub' | 'all';
 
@@ -22,14 +23,20 @@ export interface WalletConnectionResult {
   signature: string;
 }
 
-export interface OnChainVerificationResult {
-  verified: boolean;
-  status: 'VERIFIED' | 'PENDING' | 'FAILED' | 'UNCONFIGURED' | 'INVALID';
-  message: string;
-  blockNumber?: number;
-  fromAddress?: string;
-  toAddress?: string;
-  transferAmountRaw?: string;
+export interface DuoPaymentIntent {
+  activationId: string;
+  activationRef: string;
+  amount: number;
+  assetSymbol: string;
+  gramJettonMaster: string;
+  gramDecimals: number;
+  senderJettonWallet: string;
+  receiverAddress: string;
+  isSmartContract: boolean;
+  directReferrerWallet: string | null;
+  secondUplineWallet: string | null;
+  tonNetwork: 'mainnet' | 'testnet';
+  tonChainId: string;
 }
 
 const TON_MAINNET_CHAIN = CHAIN.MAINNET; // '-239'
@@ -41,11 +48,7 @@ let activeManifestUrl: string | null = null;
 export function isPrivatePreviewOrigin(): boolean {
   if (typeof window === 'undefined') return false;
   const host = window.location.hostname.toLowerCase();
-  return (
-    host === 'localhost' ||
-    host === '127.0.0.1' ||
-    host.startsWith('ais-dev-')
-  );
+  return host === 'localhost' || host === '127.0.0.1' || host.startsWith('ais-dev-');
 }
 
 function resolveManifestUrl(customManifestUrl?: string | null): string {
@@ -54,7 +57,7 @@ function resolveManifestUrl(customManifestUrl?: string | null): string {
     return trimmed;
   }
   if (typeof window === 'undefined') {
-    return 'https://roxen.com/tonconnect-manifest.json';
+    return 'https://roxen.app/tonconnect-manifest.json';
   }
   return `${window.location.origin}/tonconnect-manifest.json`;
 }
@@ -72,25 +75,21 @@ function formatTonConnectError(err: unknown): Error {
   ) {
     if (isPrivatePreviewOrigin()) {
       return new Error(
-        'TON wallet could not read tonconnect-manifest.json because this dev preview URL is private (returns 403 to external wallet apps). Publish the app to a public URL, or set a public HTTPS TON Connect Manifest URL in Admin Settings.',
+        'TON wallet could not read tonconnect-manifest.json from a private localhost/preview origin. Open the deployed HTTPS Mini App URL or configure a public Manifest URL in Admin Settings.',
       );
     }
     return new Error(
-      'TON wallet rejected tonconnect-manifest.json. Ensure the file is publicly reachable over HTTPS with valid JSON and Access-Control-Allow-Origin: *.',
+      'TON wallet rejected tonconnect-manifest.json. Ensure it is reachable over HTTPS with Access-Control-Allow-Origin: *.',
     );
   }
 
   if (combined.includes('userrejects') || combined.includes('reject') || combined.includes('cancel')) {
-    return new Error('TON wallet connection was cancelled in your wallet.');
+    return new Error('TON wallet request was cancelled in your wallet.');
   }
 
   return err instanceof Error ? err : new Error(rawMsg || 'Unable to connect TON wallet.');
 }
 
-/**
- * Lazily initializes the singleton official TON Connect 2.0 UI client.
- * Exclusively supports The Open Network (TON) wallets.
- */
 export function getTonConnectUI(customManifestUrl?: string | null): TonConnectUI {
   if (typeof window === 'undefined') {
     throw new Error('TON Connect can only be initialized in a browser environment.');
@@ -142,7 +141,7 @@ function buildVerifiedWalletResult(wallet: Wallet, expectedNonce: string): Walle
   const tonProofItem = wallet.connectItems?.tonProof;
   if (!tonProofItem || !('proof' in tonProofItem) || !tonProofItem.proof) {
     throw new Error(
-      'Wallet did not return a cryptographic tonProof signature. Reconnect and approve ownership verification in your TON wallet.',
+      'Wallet did not return a cryptographic tonProof signature. Reconnect and approve ownership verification.',
     );
   }
   if (tonProofItem.proof.payload !== expectedNonce) {
@@ -176,40 +175,38 @@ function buildVerifiedWalletResult(wallet: Wallet, expectedNonce: string): Walle
 
 export function isValidTonAddress(address: string): boolean {
   const clean = address.trim();
-  if (/^(EQ|UQ|kQ|0Q)[A-Za-z0-9_-]{46}$/.test(clean)) return true;
-  if (/^-?[0-9]+:[0-9a-fA-F]{64}$/.test(clean)) return true;
-  return false;
+  if (!clean) return false;
+  try {
+    Address.parse(clean);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
-/**
- * Connects a TON wallet and enforces signing a fresh single-use backend nonce (`wallet-nonce` Edge Function)
- * via TON Connect `ton_proof` so wallet ownership is cryptographically verified server-side.
- */
 export async function connectTonWallet(
   preferredWallet: TonWalletOption = 'all',
   forceReconnect = false,
   customManifestUrl?: string | null,
-  noncePurpose: 'LOGIN' | 'BIND_WALLET' = 'LOGIN',
 ): Promise<WalletConnectionResult> {
   const ui = getTonConnectUI(customManifestUrl);
 
-  // Always disconnect an unverified or stale restored session when authenticating/binding
-  // so the wallet produces a fresh Ed25519 signature over our backend nonce.
   if (ui.connected || forceReconnect) {
     try {
       await ui.disconnect();
     } catch {
-      // Ignore disconnect cleanup error
+      // Ignore stale disconnect errors
     }
   }
 
-  const { nonce } = await invokeEdgeFunction<{ nonce: string; expiresAt: string }>(
-    'wallet-nonce',
-    { purpose: noncePurpose },
-  );
+  const { nonce } = await apiRequest<{ nonce: string; expiresAt: string }>('/api/wallet/nonce', {
+    method: 'POST',
+    body: { purpose: 'BIND_WALLET' },
+    scope: 'user',
+  });
 
   if (!nonce) {
-    throw new Error('Unable to obtain a verification challenge from Supabase.');
+    throw new Error('Unable to obtain a verification challenge from server.');
   }
 
   ui.setConnectRequestParameters({
@@ -285,13 +282,30 @@ export async function connectTonWallet(
   });
 }
 
-async function ensureConnectedForTx(customManifestUrl?: string | null): Promise<TonConnectUI> {
+async function ensureConnectedWalletForTx(
+  expectedChainId?: string,
+  customManifestUrl?: string | null,
+): Promise<{ ui: TonConnectUI; senderAddress: string }> {
   const ui = getTonConnectUI(customManifestUrl);
-  if (ui.connected && ui.wallet) {
-    return ui;
+  if (!ui.connected || !ui.wallet) {
+    await connectTonWallet('all', false, customManifestUrl);
   }
-  await connectTonWallet('all', false, customManifestUrl, 'LOGIN');
-  return ui;
+  const wallet = ui.wallet;
+  if (!wallet) {
+    throw new Error('TON wallet is not connected.');
+  }
+  if (
+    expectedChainId &&
+    (expectedChainId === TON_MAINNET_CHAIN || expectedChainId === TON_TESTNET_CHAIN) &&
+    wallet.account.chain !== expectedChainId
+  ) {
+    throw new Error(
+      `Connected TON wallet is on the wrong network. Please switch to ${
+        expectedChainId === TON_TESTNET_CHAIN ? 'TON Testnet' : 'TON Mainnet'
+      }.`,
+    );
+  }
+  return { ui, senderAddress: wallet.account.address };
 }
 
 export async function disconnectTonWallet(): Promise<void> {
@@ -302,54 +316,90 @@ export async function disconnectTonWallet(): Promise<void> {
       await ui.disconnect();
     }
   } catch {
-    // Ignore disconnect errors when no active wallet session exists
+    // Ignore errors when disconnected
   }
 }
 
+function buildTextCommentBoc(comment: string): string {
+  return beginCell().storeUint(0, 32).storeStringTail(comment).endCell().toBoc().toString('base64');
+}
+
+function toBaseUnits(amount: number, decimals: number): bigint {
+  const factor = 10n ** BigInt(Math.max(0, Math.min(18, decimals)));
+  const scaled = BigInt(Math.round(amount * 1_000_000));
+  return (scaled * factor) / 1_000_000n;
+}
+
+/**
+ * Initiates the 0.25 GRAM DUO activation transfer directly from the connected TON Connect wallet.
+ * Supports both TEP-74 Jetton transfers (GRAM Jetton Master) and native TON test mode ('TON').
+ */
 export async function sendDuoActivationTransaction(
-  _fromAddress: string,
-  config: PlatformConfig | null,
+  intent: DuoPaymentIntent,
+  customManifestUrl?: string | null,
 ): Promise<string> {
-  const missing = getMissingBlockchainConfig(config);
-  if (missing.length > 0 || !config) {
-    throw new Error(
-      `Cannot initiate TON transaction. Missing Admin configuration: ${missing.join(', ')}.`,
-    );
+  if (!isValidTonAddress(intent.receiverAddress)) {
+    throw new Error('Configured Protocol receiver address is not a valid TON address.');
   }
-  const treasury = config.treasuryWalletAddress!.trim();
-  if (!isValidTonAddress(treasury)) {
+
+  const { ui, senderAddress } = await ensureConnectedWalletForTx(
+    intent.tonChainId,
+    customManifestUrl,
+  );
+
+  const isNativeTon = intent.gramJettonMaster.trim().toUpperCase() === 'TON';
+
+  if (isNativeTon) {
+    const amountNano = toBaseUnits(intent.amount, 9);
+    const result = await ui.sendTransaction({
+      validUntil: Math.floor(Date.now() / 1000) + 300,
+      messages: [
+        {
+          address: intent.receiverAddress,
+          amount: amountNano.toString(),
+          payload: buildTextCommentBoc(intent.activationRef),
+        },
+      ],
+    });
+    if (!result?.boc) {
+      throw new Error('TON wallet did not return a signed transaction BOC.');
+    }
+    return result.boc;
+  }
+
+  if (!intent.senderJettonWallet || !isValidTonAddress(intent.senderJettonWallet)) {
     throw new Error(
-      'Configured treasury receiver wallet is not a valid TON address (expected EQ.../UQ... or 0:...). Update it in Admin Settings.',
+      `Your connected TON wallet does not have an active ${intent.assetSymbol} Jetton wallet on-chain yet. Deposit at least ${intent.amount} ${intent.assetSymbol} to your TON wallet and try again.`,
     );
   }
 
-  const ui = await ensureConnectedForTx(config.walletConnectProjectId);
+  const jettonAmount = toBaseUnits(intent.amount, intent.gramDecimals ?? 9);
+  const forwardPayload = beginCell()
+    .storeUint(0, 32)
+    .storeStringTail(intent.activationRef)
+    .endCell();
 
-  const expectedChain = config.chainId?.trim();
-  if (
-    expectedChain &&
-    (expectedChain === TON_MAINNET_CHAIN || expectedChain === TON_TESTNET_CHAIN) &&
-    ui.wallet?.account.chain !== expectedChain
-  ) {
-    throw new Error(
-      `Connected TON wallet is on the wrong network. Please switch to ${
-        expectedChain === TON_TESTNET_CHAIN ? 'TON Testnet' : 'TON Mainnet'
-      }.`,
-    );
-  }
-
-  const decimals = config.xrockDecimals ?? 9;
-  const isNativeTon = config.xrockContractAddress!.trim().toUpperCase() === 'TON';
-  const amountNano = isNativeTon
-    ? (BigInt(Math.round(DUO_ACTIVATION_PRICE * 1_000_000)) * 10n ** BigInt(decimals)) / 1_000_000n
-    : 50_000_000n;
+  const jettonTransferBody = beginCell()
+    .storeUint(0x0f8a7ea5, 32) // TEP-74 Jetton transfer op
+    .storeUint(0, 64) // query_id
+    .storeCoins(jettonAmount)
+    .storeAddress(Address.parse(intent.receiverAddress))
+    .storeAddress(Address.parse(senderAddress))
+    .storeBit(0) // no custom_payload
+    .storeCoins(toNano('0.01')) // forward_ton_amount
+    .storeBit(1) // store forward_payload as ref
+    .storeRef(forwardPayload)
+    .endCell()
+    .toBoc()
+    .toString('base64');
 
   const result = await ui.sendTransaction({
     validUntil: Math.floor(Date.now() / 1000) + 300,
     messages: [
       {
-        address: treasury,
-        amount: amountNano.toString(),
+        address: intent.senderJettonWallet,
+        amount: toNano('0.06').toString(),
+        payload: jettonTransferBody,
       },
     ],
   });
@@ -357,29 +407,54 @@ export async function sendDuoActivationTransaction(
   if (!result?.boc) {
     throw new Error('TON wallet did not return a signed transaction BOC.');
   }
-  return result.boc.slice(0, 128);
+  return result.boc;
 }
 
+/**
+ * Sends the 0.01 TON on-chain claim verification message to the Protocol Wallet with the unique claimMemo.
+ */
+export async function sendNftMiningClaimTransaction(params: {
+  protocolWallet: string;
+  claimMemo: string;
+  tonChainId?: string;
+  customManifestUrl?: string | null;
+}): Promise<string> {
+  if (!isValidTonAddress(params.protocolWallet)) {
+    throw new Error('Configured Admin Protocol Wallet is not a valid TON address.');
+  }
+
+  const { ui } = await ensureConnectedWalletForTx(params.tonChainId, params.customManifestUrl);
+  const result = await ui.sendTransaction({
+    validUntil: Math.floor(Date.now() / 1000) + 300,
+    messages: [
+      {
+        address: params.protocolWallet.trim(),
+        amount: toNano('0.01').toString(),
+        payload: buildTextCommentBoc(params.claimMemo),
+      },
+    ],
+  });
+
+  if (!result?.boc) {
+    throw new Error('TON wallet did not return a signed claim transaction BOC.');
+  }
+  return result.boc;
+}
+
+/**
+ * Admin direct Jetton / TON payout trigger via TON Connect.
+ */
 export async function sendXrockDirectPayout(
   toAddress: string,
   amount: number,
-  config: PlatformConfig | null,
+  tonChainId?: string,
+  customManifestUrl?: string | null,
 ): Promise<string> {
   if (!isValidTonAddress(toAddress)) {
-    throw new Error('Recipient wallet is not a valid TON network address (EQ.../UQ...).');
+    throw new Error('Recipient wallet is not a valid TON network address.');
   }
-  if (!config?.xrockContractAddress?.trim()) {
-    throw new Error('GRAM Jetton master address is not configured in Admin Settings.');
-  }
-
-  const ui = await ensureConnectedForTx(config.walletConnectProjectId);
-
-  const decimals = config.xrockDecimals ?? 9;
-  const isNativeTon = config.xrockContractAddress.trim().toUpperCase() === 'TON';
-  const amountNano = isNativeTon
-    ? (BigInt(Math.round(amount * 1_000_000)) * 10n ** BigInt(decimals)) / 1_000_000n
-    : 50_000_000n;
-
+  const { ui } = await ensureConnectedWalletForTx(tonChainId, customManifestUrl);
+  const amountNano = toBaseUnits(amount, 9);
   const result = await ui.sendTransaction({
     validUntil: Math.floor(Date.now() / 1000) + 300,
     messages: [
@@ -389,9 +464,8 @@ export async function sendXrockDirectPayout(
       },
     ],
   });
-
   if (!result?.boc) {
     throw new Error('TON wallet did not return a signed transaction BOC.');
   }
-  return result.boc.slice(0, 128);
+  return result.boc;
 }

@@ -25,9 +25,10 @@ import {
 } from '@shared/domain';
 import {
   bindVerifiedWallet,
-  updateDisplayName,
-  uploadProfilePicture,
+  compressAvatarFileToDataUrl,
+  updateUserProfile,
 } from '@shared/services/userService';
+import { openExternalSafe } from '@shared/telegram';
 import {
   type PlatformConfig,
   type TransactionRecord,
@@ -89,12 +90,14 @@ export function ProfileView({
       return transactions.filter(
         (t) =>
           t.type === TransactionType.MINING_ACCRUAL ||
-          t.type === TransactionType.NFT_LEVEL_UNLOCK,
+          t.type === TransactionType.NFT_LEVEL_UNLOCK ||
+          t.type === TransactionType.NFT_MINING_CLAIM,
       );
     }
     return transactions.filter(
       (t) =>
         t.type === TransactionType.XROCK_REWARD ||
+        t.type === TransactionType.TASK_REWARD ||
         t.type === TransactionType.AIRDROP_ALLOCATION ||
         t.type === TransactionType.AIRDROP_CLAIM,
     );
@@ -109,11 +112,11 @@ export function ProfileView({
     }
     setSavingName(true);
     try {
-      await updateDisplayName(profile.uid, trimmed);
+      await updateUserProfile({ displayName: trimmed });
       setEditingName(false);
       setFeedback({
         type: 'success',
-        text: `Display name updated to "${trimmed}". Permanent User ID remains ${profile.userId}.`,
+        text: `Display name updated to "${trimmed}". Telegram ID and Member ID remain unchanged.`,
       });
       await onRefresh();
     } catch (err) {
@@ -146,11 +149,12 @@ export function ProfileView({
     setFeedback(null);
     setUploadingPhoto(true);
     try {
-      await uploadProfilePicture(profile.uid, pendingFile);
+      const dataUrl = await compressAvatarFileToDataUrl(pendingFile);
+      await updateUserProfile({ avatarUrl: dataUrl });
       if (previewUrl) URL.revokeObjectURL(previewUrl);
       setPreviewUrl(null);
       setPendingFile(null);
-      setFeedback({ type: 'success', text: 'Profile picture uploaded to Supabase Storage.' });
+      setFeedback({ type: 'success', text: 'Profile picture saved to your ROXEN account.' });
       await onRefresh();
     } catch (err) {
       setFeedback({
@@ -158,7 +162,7 @@ export function ProfileView({
         text:
           err instanceof Error
             ? `Upload failed: ${err.message}`
-            : 'Unable to upload profile picture.',
+            : 'Unable to save profile picture.',
       });
     } finally {
       setUploadingPhoto(false);
@@ -173,17 +177,17 @@ export function ProfileView({
         'all',
         true,
         platformConfig?.walletConnectProjectId,
-        'BIND_WALLET',
       );
       await bindVerifiedWallet({
         rawAddress: conn.rawAddress,
         friendlyAddress: conn.address,
         publicKey: conn.publicKey,
+        chainId: conn.chainId,
         tonProof: conn.tonProof,
       });
       setFeedback({
         type: 'success',
-        text: `Verified and connected TON wallet ${conn.address} via ${conn.providerLabel}.`,
+        text: `Verified and bound unique TON wallet ${conn.address} via ${conn.providerLabel}.`,
       });
       await onRefresh();
     } catch (err) {
@@ -202,7 +206,7 @@ export function ProfileView({
         <div>
           <h1 className="font-display text-2xl sm:text-3xl font-bold text-white">Profile</h1>
           <p className="text-sm text-slate-400">
-            Manage your display name, profile picture, verified wallet, and transaction ledger.
+            Manage your display name, avatar, verified TON wallet, and transaction ledger.
           </p>
         </div>
         <button
@@ -263,7 +267,7 @@ export function ProfileView({
                   onClick={() => void handleUploadPhoto()}
                   className="px-3 py-1.5 rounded-lg roxen-btn-magenta text-xs font-medium text-white disabled:opacity-50 cursor-pointer"
                 >
-                  {uploadingPhoto ? 'Uploading...' : 'Save Photo'}
+                  {uploadingPhoto ? 'Saving...' : 'Save Photo'}
                 </button>
                 <button
                   type="button"
@@ -329,27 +333,27 @@ export function ProfileView({
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 text-xs">
               <div>
-                <p className="text-slate-400">Permanent User ID</p>
+                <p className="text-slate-400">Permanent Member ID</p>
                 <p className="font-mono tabular-nums text-sm text-white font-semibold mt-0.5">
-                  {profile.userId}
+                  #{profile.userId} ({profile.defaultUsername})
                 </p>
               </div>
               <div>
-                <p className="text-slate-400">Default Username</p>
-                <p className="font-mono text-sm text-slate-200 mt-0.5">{profile.defaultUsername}</p>
+                <p className="text-slate-400">Telegram ID (Read-Only)</p>
+                <p className="font-mono tabular-nums text-sm text-cyan-200 mt-0.5">
+                  {profile.telegramId}
+                </p>
               </div>
               <div>
-                <p className="text-slate-400">Authentication</p>
+                <p className="text-slate-400">Telegram Handle</p>
                 <p className="text-sm text-slate-200 truncate mt-0.5">
-                  {profile.email && !profile.email.endsWith('@wallet.roxen.local')
-                    ? profile.email
-                    : 'Verified Wallet Session'}
+                  {profile.telegramUsername ? `@${profile.telegramUsername}` : 'Verified TG Account'}
                 </p>
               </div>
             </div>
             <p className="text-xs text-slate-500">
-              Supported profile pictures: JPG, PNG, WebP, or GIF up to 2 MB. Your permanent User ID
-              never changes.
+              Custom display name &amp; avatar are saved separately from your verified Telegram
+              identity.
             </p>
           </div>
         </div>
@@ -371,14 +375,14 @@ export function ProfileView({
           {profile.walletAddress ? (
             <div className="space-y-3">
               <div className="p-3.5 rounded-xl bg-[#050824] border border-cyan-400/20">
-                <p className="text-xs text-slate-400 mb-1">Connected &amp; verified TON address</p>
+                <p className="text-xs text-slate-400 mb-1">Verified &amp; Bound TON Address</p>
                 <p className="font-mono text-xs sm:text-sm text-white break-all">
                   {profile.walletAddress}
                 </p>
               </div>
               <p className="text-xs text-emerald-300 flex items-center gap-1.5">
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
-                Verified via TON Connect 2.0
+                Verified via TON Connect ton_proof
                 {profile.walletVerifiedAt
                   ? ` · ${formatTimestamp(profile.walletVerifiedAt)}`
                   : ''}
@@ -386,10 +390,10 @@ export function ProfileView({
             </div>
           ) : (
             <div className="space-y-2">
-              <p className="text-sm text-slate-300">No TON wallet connected.</p>
+              <p className="text-sm text-slate-300">No TON wallet bound to your account.</p>
               <p className="text-xs text-slate-400 leading-relaxed">
-                Connect a wallet on The Open Network (Tonkeeper, Wallet in Telegram, MyTonWallet, or
-                Tonhub) via TON Connect to receive automatic {gramSymbol} referral payouts.
+                Bind your unique TON wallet (Tonkeeper, Wallet in Telegram, MyTonWallet, or Tonhub)
+                via TON Connect to activate DUO and claim rewards.
               </p>
             </div>
           )}
@@ -419,13 +423,13 @@ export function ProfileView({
                   profile.walletAddress ? 'text-[#34F5B5]' : 'text-amber-300'
                 }`}
               >
-                {profile.walletAddress ? 'Auto-Payout Active' : 'Wallet Required'}
+                {profile.walletAddress ? 'Wallet Ready' : 'Wallet Required'}
               </span>
             </div>
             <p className="text-xs sm:text-sm text-indigo-100/80 leading-relaxed">
-              Manual withdrawals are disabled. Whenever a member joins with your referral link and
-              completes a verified {DUO_ACTIVATION_PRICE} {gramSymbol} DUO activation, your referral
-              reward is sent automatically to your connected wallet (active DUO required).
+              Whenever a member joins via your Telegram referral link and completes a verified{' '}
+              {DUO_ACTIVATION_PRICE} {gramSymbol} DUO activation, referral shares are tracked and
+              routed per protocol split rules (active DUO required).
             </p>
             <div className="grid grid-cols-2 gap-3 text-sm">
               <div className="roxen-subcard-cyan rounded-xl p-3.5">
@@ -443,15 +447,14 @@ export function ProfileView({
             </div>
           </div>
           <p className="text-xs text-cyan-200/75 pt-2 border-t border-cyan-400/15">
-            Direct referral: {GRAM_ACTIVATION_SPLIT.directReferrer} {gramSymbol} (active DUO) ·
-            2nd-level upline: {GRAM_ACTIVATION_SPLIT.secondLevelUpline} {gramSymbol} (active DUO) ·
-            Mining Pool: {GRAM_ACTIVATION_SPLIT.adminRewardPool} {gramSymbol} · NFT Mining coin:{' '}
-            {miningSymbol}
+            Direct referral: {GRAM_ACTIVATION_SPLIT.directReferrer} {gramSymbol} · 2nd-level
+            upline: {GRAM_ACTIVATION_SPLIT.secondLevelUpline} {gramSymbol} · Mining Pool:{' '}
+            {GRAM_ACTIVATION_SPLIT.adminRewardPool} {gramSymbol}
           </p>
         </div>
       </section>
 
-      {/* Join Our TG Community (Required below profile section) */}
+      {/* Join Our TG Community */}
       <section className="roxen-glass rounded-2xl p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div className="flex items-center gap-4">
           <div className="w-12 h-12 rounded-xl bg-sky-500/15 border border-sky-400/25 flex items-center justify-center text-sky-400 shrink-0">
@@ -469,15 +472,14 @@ export function ProfileView({
           </div>
         </div>
         {telegramUrl ? (
-          <a
-            href={telegramUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="roxen-primary-btn min-h-[44px] px-5 py-2.5 rounded-xl text-sm font-semibold text-white inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0"
+          <button
+            type="button"
+            onClick={() => openExternalSafe(telegramUrl)}
+            className="roxen-primary-btn min-h-[44px] px-5 py-2.5 rounded-xl text-sm font-semibold text-white inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <span>Join Community</span>
             <ExternalLink className="w-4 h-4" />
-          </a>
+          </button>
         ) : (
           <button
             type="button"
@@ -502,7 +504,7 @@ export function ProfileView({
                 ['DUO', 'DUO'],
                 ['COMMISSIONS', `Auto ${gramSymbol}`],
                 ['MINING', 'Mining'],
-                ['REWARDS', 'Rewards'],
+                ['REWARDS', 'Tasks & Rewards'],
               ] as const
             ).map(([key, label]) => (
               <button

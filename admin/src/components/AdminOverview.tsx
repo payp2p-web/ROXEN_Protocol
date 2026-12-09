@@ -23,7 +23,9 @@ interface AdminOverviewProps {
   transactions: TransactionRecord[];
   rewardPool: RewardPoolConfig | null;
   platformConfig: PlatformConfig | null;
-  onNavigate: (section: 'users' | 'ledger' | 'mining' | 'rewards' | 'settings' | 'audit') => void;
+  onNavigate: (
+    section: 'users' | 'ledger' | 'mining' | 'tasks' | 'rewards' | 'settings' | 'audit',
+  ) => void;
 }
 
 export function AdminOverview({
@@ -78,7 +80,7 @@ export function AdminOverview({
     {
       label: 'Unallocated Upline Hold',
       value: formatTokenAmount(rewardPool?.unallocatedUplineBalance ?? 0),
-      sub: `${gramSymbol} pending Admin review`,
+      sub: `${gramSymbol} held by fallback policy`,
     },
     {
       label: `Total ${gramSymbol} Distributed`,
@@ -101,7 +103,7 @@ export function AdminOverview({
           Operations Overview
         </h1>
         <p className="text-sm text-slate-400">
-          Live metrics synchronized from the shared ROXEN Supabase PostgreSQL database.
+          Live metrics synchronized from Cloudflare D1 and on-chain TON verification.
         </p>
       </div>
 
