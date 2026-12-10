@@ -398,7 +398,7 @@ export function AdminSettingsView({
                 maxLength={400}
                 value={form.walletConnectProjectId || ''}
                 onChange={(e) => setForm({ ...form, walletConnectProjectId: e.target.value })}
-                placeholder="https://your-domain.com/tonconnect-manifest.json"
+                placeholder="https://roxen-protocol.pages.dev/tonconnect-manifest.json"
                 className={`${inputClass} font-mono`}
               />
             </div>

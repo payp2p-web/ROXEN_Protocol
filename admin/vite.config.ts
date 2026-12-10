@@ -5,14 +5,14 @@ import path from 'path';
 import { defineConfig } from 'vite';
 
 function resolveTargetSiteUrl(defaultUrl: string): string {
-  const envUrl = (process.env.VITE_ADMIN_URL || process.env.CF_PAGES_URL || '').trim();
+  const envUrl = (process.env.VITE_ADMIN_URL || '').trim();
   if (/^https?:\/\/.+/i.test(envUrl)) {
     return envUrl.replace(/\/+$/, '');
   }
   return defaultUrl;
 }
 
-// Standalone Vite config for deploying Admin Website independently to Cloudflare Pages (e.g. admin.roxen.com)
+// Standalone Vite config for deploying Admin Website independently to Cloudflare Pages (https://roxen-admin.pages.dev)
 export default defineConfig({
   root: path.resolve(__dirname),
   publicDir: path.resolve(__dirname, 'public'),
@@ -26,8 +26,9 @@ export default defineConfig({
       name: 'cloudflare-admin-manifest-sync',
       closeBundle(error?: Error): void {
         if (error) return;
-        const manifestPath = path.resolve(__dirname, '../dist-admin/tonconnect-manifest.json');
-        if (!fs.existsSync(manifestPath)) return;
+        const outDir = path.resolve(__dirname, '../dist-admin');
+        if (!fs.existsSync(outDir)) return;
+        const manifestPath = path.resolve(outDir, 'tonconnect-manifest.json');
         const siteUrl = resolveTargetSiteUrl('https://roxen-admin.pages.dev');
         const payload = JSON.stringify(
           {

@@ -5,6 +5,14 @@ import type { IncomingMessage, ServerResponse } from 'http';
 import path from 'path';
 import { defineConfig } from 'vite';
 
+function resolveCanonicalAppUrl(): string {
+  const envUrl = (process.env.VITE_APP_URL || '').trim();
+  if (/^https?:\/\/.+/i.test(envUrl)) {
+    return envUrl.replace(/\/+$/, '');
+  }
+  return 'https://roxen-protocol.pages.dev';
+}
+
 function handleMultiSiteMiddleware(
   req: IncomingMessage,
   res: ServerResponse,
@@ -23,13 +31,12 @@ function handleMultiSiteMiddleware(
     const host = String(req.headers['x-forwarded-host'] || req.headers.host || 'localhost:3000')
       .split(',')[0]
       .trim();
-    const proto = String(req.headers['x-forwarded-proto'] || 'https').split(',')[0].trim();
-    const origin = `${proto}://${host}`;
     const isAdminHost = host.toLowerCase().startsWith('admin.');
+    const siteUrl = isAdminHost ? 'https://roxen-admin.pages.dev' : resolveCanonicalAppUrl();
     const payload = JSON.stringify(
       {
-        url: origin,
-        name: isAdminHost ? 'ROXEN Admin' : 'ROXEN',
+        url: siteUrl,
+        name: isAdminHost ? 'ROXEN Admin' : 'ROXEN Protocol',
         iconUrl: 'https://ton.org/download/ton_symbol.png',
       },
       null,
@@ -74,6 +81,22 @@ export default defineConfig(() => {
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, { recursive: true, force: true });
+          }
+          if (fs.existsSync(distDir)) {
+            const manifestPayload = JSON.stringify(
+              {
+                url: resolveCanonicalAppUrl(),
+                name: 'ROXEN Protocol',
+                iconUrl: 'https://ton.org/download/ton_symbol.png',
+              },
+              null,
+              2,
+            );
+            fs.writeFileSync(
+              path.resolve(distDir, 'tonconnect-manifest.json'),
+              `${manifestPayload}\n`,
+              'utf8',
+            );
           }
         },
       },

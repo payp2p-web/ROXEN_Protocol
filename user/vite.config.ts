@@ -5,14 +5,14 @@ import path from 'path';
 import { defineConfig } from 'vite';
 
 function resolveTargetSiteUrl(defaultUrl: string): string {
-  const envUrl = (process.env.VITE_APP_URL || process.env.CF_PAGES_URL || '').trim();
+  const envUrl = (process.env.VITE_APP_URL || '').trim();
   if (/^https?:\/\/.+/i.test(envUrl)) {
     return envUrl.replace(/\/+$/, '');
   }
   return defaultUrl;
 }
 
-// Standalone Vite config for deploying User Website independently to Cloudflare Pages (e.g. roxen.com)
+// Standalone Vite config for deploying User Website independently to Cloudflare Pages (https://roxen-protocol.pages.dev)
 export default defineConfig({
   root: path.resolve(__dirname),
   publicDir: path.resolve(__dirname, 'public'),
@@ -26,13 +26,14 @@ export default defineConfig({
       name: 'cloudflare-tonconnect-manifest-sync',
       closeBundle(error?: Error): void {
         if (error) return;
-        const manifestPath = path.resolve(__dirname, '../dist-user/tonconnect-manifest.json');
-        if (!fs.existsSync(manifestPath)) return;
+        const outDir = path.resolve(__dirname, '../dist-user');
+        if (!fs.existsSync(outDir)) return;
+        const manifestPath = path.resolve(outDir, 'tonconnect-manifest.json');
         const siteUrl = resolveTargetSiteUrl('https://roxen-protocol.pages.dev');
         const payload = JSON.stringify(
           {
             url: siteUrl,
-            name: 'ROXEN',
+            name: 'ROXEN Protocol',
             iconUrl: 'https://ton.org/download/ton_symbol.png',
           },
           null,
@@ -51,9 +52,7 @@ export default defineConfig({
               res.end();
               return;
             }
-            const host = req.headers['x-forwarded-host'] || req.headers.host || 'localhost:3001';
-            const proto = String(req.headers['x-forwarded-proto'] || 'https').split(',')[0].trim();
-            const origin = `${proto}://${String(host).split(',')[0].trim()}`;
+            const siteUrl = resolveTargetSiteUrl('https://roxen-protocol.pages.dev');
             res.statusCode = 200;
             res.setHeader('Content-Type', 'application/json; charset=utf-8');
             res.setHeader('Access-Control-Allow-Origin', '*');
@@ -61,8 +60,8 @@ export default defineConfig({
             res.end(
               JSON.stringify(
                 {
-                  url: origin,
-                  name: 'ROXEN',
+                  url: siteUrl,
+                  name: 'ROXEN Protocol',
                   iconUrl: 'https://ton.org/download/ton_symbol.png',
                 },
                 null,

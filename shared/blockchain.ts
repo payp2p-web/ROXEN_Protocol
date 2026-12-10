@@ -51,14 +51,68 @@ export function isPrivatePreviewOrigin(): boolean {
   return host === 'localhost' || host === '127.0.0.1' || host.startsWith('ais-dev-');
 }
 
+const DEFAULT_USER_MANIFEST_URL = 'https://roxen-protocol.pages.dev/tonconnect-manifest.json';
+const DEFAULT_ADMIN_MANIFEST_URL = 'https://roxen-admin.pages.dev/tonconnect-manifest.json';
+
+function isLegacyIncorrectManifestUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.toLowerCase();
+    return host === 'roxen.com' || host.endsWith('.roxen.com');
+  } catch {
+    return false;
+  }
+}
+
+function isAdminRuntimeContext(): boolean {
+  if (import.meta.env.VITE_STANDALONE_ADMIN === 'true') return true;
+  if (typeof window === 'undefined') return false;
+  const host = window.location.hostname.toLowerCase();
+  const pathname = window.location.pathname;
+  return (
+    host === 'roxen-admin.pages.dev' ||
+    host.endsWith('.roxen-admin.pages.dev') ||
+    host.startsWith('admin.') ||
+    pathname === '/admin' ||
+    pathname.startsWith('/admin/')
+  );
+}
+
 function resolveManifestUrl(customManifestUrl?: string | null): string {
   const trimmed = customManifestUrl?.trim();
-  if (trimmed && /^https:\/\/.+\.json(\?.*)?$/i.test(trimmed)) {
+  if (
+    trimmed &&
+    /^https:\/\/.+\.json(\?.*)?$/i.test(trimmed) &&
+    !isLegacyIncorrectManifestUrl(trimmed)
+  ) {
     return trimmed;
   }
+  const configuredAppUrl = (import.meta.env.VITE_APP_URL || '').trim().replace(/\/+$/, '');
+  const fallbackUserManifest = /^https:\/\/.+/i.test(configuredAppUrl)
+    ? `${configuredAppUrl}/tonconnect-manifest.json`
+    : DEFAULT_USER_MANIFEST_URL;
+
   if (typeof window === 'undefined') {
-    return 'https://roxen-protocol.pages.dev/tonconnect-manifest.json';
+    return fallbackUserManifest;
   }
+
+  if (isAdminRuntimeContext()) {
+    const host = window.location.hostname.toLowerCase();
+    if (isPrivatePreviewOrigin() || host.endsWith('.roxen-admin.pages.dev')) {
+      return DEFAULT_ADMIN_MANIFEST_URL;
+    }
+    return `${window.location.origin}/tonconnect-manifest.json`;
+  }
+
+  const host = window.location.hostname.toLowerCase();
+  if (
+    isPrivatePreviewOrigin() ||
+    host === 'roxen-protocol.pages.dev' ||
+    host.endsWith('.roxen-protocol.pages.dev')
+  ) {
+    return fallbackUserManifest;
+  }
+
   return `${window.location.origin}/tonconnect-manifest.json`;
 }
 
