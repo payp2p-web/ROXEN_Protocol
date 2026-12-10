@@ -17,9 +17,7 @@ interface AdminTasksViewProps {
 export function AdminTasksView({ tasks, submissions, onRefresh }: AdminTasksViewProps) {
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
-  const [taskType, setTaskType] = useState<'telegram_join' | 'link_visit' | 'social' | 'custom'>(
-    'telegram_join',
-  );
+  const [taskType, setTaskType] = useState<'link_visit' | 'social' | 'custom'>('link_visit');
   const [actionUrl, setActionUrl] = useState('');
   const [rewardRoxen, setRewardRoxen] = useState('10');
   const [maxCompletions, setMaxCompletions] = useState('500');
@@ -129,8 +127,8 @@ export function AdminTasksView({ tasks, submissions, onRefresh }: AdminTasksView
           Task Rewards &amp; Submission Review
         </h1>
         <p className="text-sm text-slate-400">
-          Create community or Telegram tasks that award ROXEN Coin rewards and verify user
-          submissions before crediting balances.
+          Create Web3 or social tasks that award ROXEN Coin rewards and verify user submissions
+          before crediting balances.
         </p>
       </div>
 
@@ -164,7 +162,7 @@ export function AdminTasksView({ tasks, submissions, onRefresh }: AdminTasksView
                 required
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="e.g. Join Official ROXEN Telegram Channel"
+                placeholder="e.g. Follow Official ROXEN Announcement Feed"
                 className={inputClass}
               />
             </div>
@@ -177,7 +175,6 @@ export function AdminTasksView({ tasks, submissions, onRefresh }: AdminTasksView
                   onChange={(e) => setTaskType(e.target.value as typeof taskType)}
                   className={inputClass}
                 >
-                  <option value="telegram_join">Telegram Join</option>
                   <option value="link_visit">Link Visit</option>
                   <option value="social">Social Action</option>
                   <option value="custom">Custom Proof</option>
@@ -204,7 +201,7 @@ export function AdminTasksView({ tasks, submissions, onRefresh }: AdminTasksView
                 type="url"
                 value={actionUrl}
                 onChange={(e) => setActionUrl(e.target.value)}
-                placeholder="https://t.me/roxen_official"
+                placeholder="https://x.com/roxen_protocol"
                 className={`${inputClass} font-mono text-xs`}
               />
             </div>
@@ -385,8 +382,7 @@ export function AdminTasksView({ tasks, submissions, onRefresh }: AdminTasksView
                       {sub.taskTitle || sub.taskId} · +{formatTokenAmount(sub.rewardRoxen)} ROXEN
                     </p>
                     <p className="text-xs text-slate-400 font-mono">
-                      Member #{sub.memberId} ({sub.displayName || 'Member'}
-                      {sub.telegramUsername ? ` · @${sub.telegramUsername}` : ''}) ·{' '}
+                      Member #{sub.memberId} ({sub.displayName || 'Member'}) ·{' '}
                       {formatTimestamp(sub.createdAt)}
                     </p>
                   </div>

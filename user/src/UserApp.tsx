@@ -1,10 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Home, Pickaxe, ShieldAlert, User as UserIcon, Users } from 'lucide-react';
 import { getUserSessionToken, setUserSessionToken } from '@shared/api';
+import {
+  connectTonWalletForLogin,
+  disconnectTonWallet,
+  type TonWalletOption,
+} from '@shared/blockchain';
 import { RoxenMark, UserAvatar } from '@shared/components/RoxenMark';
 import { buildReferralUrl, parseReferralParam } from '@shared/domain';
 import {
-  authenticateWithTelegram,
+  authenticateWithWallet,
   fetchCurrentUserProfile,
   fetchDownstreamTeam,
   fetchDuoActivationStatus,
@@ -14,7 +19,6 @@ import {
   fetchUserTransactions,
   logoutUserSession,
 } from '@shared/services/userService';
-import { getTelegramInitData, initTelegramMiniApp } from '@shared/telegram';
 import {
   AccountStatus,
   type AirdropCampaign,
@@ -46,7 +50,8 @@ const NAV_ITEMS: Array<{ id: UserTab; label: string; icon: typeof Home }> = [
 
 export function UserApp() {
   const [authReady, setAuthReady] = useState(false);
-  const [authBusy, setAuthBusy] = useState(false);
+  const [walletModalOpen, setWalletModalOpen] = useState(false);
+  const [busyWallet, setBusyWallet] = useState<TonWalletOption | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
 
@@ -67,54 +72,13 @@ export function UserApp() {
 
   const [activeTab, setActiveTab] = useState<UserTab>('home');
 
-  const telegramInitData = getTelegramInitData();
-
-  const attemptTelegramAuth = useCallback(async () => {
-    const initData = getTelegramInitData();
-    const existingToken = getUserSessionToken();
-
-    setAuthError(null);
-    setAuthBusy(true);
-
-    try {
-      if (initData) {
-        const res = await authenticateWithTelegram({
-          initData,
-          referralMemberId: parseReferralParam(),
-        });
-        setProfile(res.profile);
-        return;
-      }
-
-      if (existingToken) {
-        try {
-          const loaded = await fetchCurrentUserProfile();
-          setProfile(loaded);
-          return;
-        } catch {
-          setUserSessionToken(null);
-        }
-      }
-
-      setProfile(null);
-    } catch (err) {
-      setUserSessionToken(null);
-      setProfile(null);
-      setAuthError(
-        err instanceof Error ? err.message : 'Unable to authenticate with Telegram Mini App.',
-      );
-    } finally {
-      setAuthBusy(false);
-      setAuthReady(true);
-    }
-  }, []);
-
   useEffect(() => {
-    initTelegramMiniApp();
+    let mounted = true;
 
     void (async () => {
       try {
         const pub = await fetchPublicPlatformData();
+        if (!mounted) return;
         if (pub.platformConfig) setPlatformConfig(pub.platformConfig);
         if (pub.miningRates) setMiningRates(pub.miningRates);
         if (pub.rewardPool) setRewardPool(pub.rewardPool);
@@ -122,9 +86,52 @@ export function UserApp() {
       } catch {
         // Default state stays active until settings load
       }
-      await attemptTelegramAuth();
+
+      const existingToken = getUserSessionToken();
+      if (existingToken) {
+        try {
+          const loaded = await fetchCurrentUserProfile();
+          if (mounted) setProfile(loaded);
+        } catch {
+          setUserSessionToken(null);
+          if (mounted) setProfile(null);
+        }
+      }
+      if (mounted) setAuthReady(true);
     })();
-  }, [attemptTelegramAuth]);
+
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  const handleSelectTonWallet = async (wallet: TonWalletOption) => {
+    setAuthError(null);
+    setBusyWallet(wallet);
+    try {
+      const conn = await connectTonWalletForLogin(
+        wallet,
+        platformConfig?.walletConnectProjectId,
+      );
+      const res = await authenticateWithWallet({
+        rawAddress: conn.rawAddress,
+        friendlyAddress: conn.address,
+        publicKey: conn.publicKey,
+        chainId: conn.chainId,
+        tonProof: conn.tonProof,
+        referralMemberId: parseReferralParam(),
+      });
+      setProfile(res.profile);
+      setWalletModalOpen(false);
+    } catch (err) {
+      setUserSessionToken(null);
+      setAuthError(
+        err instanceof Error ? err.message : 'Unable to verify TON wallet signature.',
+      );
+    } finally {
+      setBusyWallet(null);
+    }
+  };
 
   const loadUserData = useCallback(async () => {
     if (!getUserSessionToken()) return;
@@ -141,10 +148,7 @@ export function UserApp() {
 
       setProfile(latestProfile);
       setDownstreamMembers(teamRes.members);
-      setReferralLink(
-        teamRes.referralLink ||
-          buildReferralUrl(latestProfile.userId, pubData.platformConfig?.telegramBotUsername),
-      );
+      setReferralLink(teamRes.referralLink || buildReferralUrl(latestProfile.userId));
       setTransactions(txRes.transactions);
       setRewardPayouts(txRes.rewardPayouts);
       setMiningStatus(miningRes);
@@ -191,6 +195,7 @@ export function UserApp() {
 
   const handleSignOut = async () => {
     await logoutUserSession();
+    await disconnectTonWallet();
     setProfile(null);
     setDownstreamMembers([]);
     setTransactions([]);
@@ -207,7 +212,7 @@ export function UserApp() {
     return (
       <div className="min-h-dvh flex flex-col items-center justify-center gap-4 text-slate-200">
         <RoxenMark logoUrl={platformConfig?.logoUrl} size={48} />
-        <p className="text-sm text-cyan-200/80">Connecting {brandName} Telegram Mini App...</p>
+        <p className="text-sm text-cyan-200/80">Loading {brandName}...</p>
       </div>
     );
   }
@@ -216,11 +221,15 @@ export function UserApp() {
     return (
       <AuthScreen
         platformConfig={platformConfig}
-        hasTelegramInitData={Boolean(telegramInitData)}
-        authBusy={authBusy}
+        walletModalOpen={walletModalOpen}
+        busyWallet={busyWallet}
         error={authError}
-        onClearError={() => setAuthError(null)}
-        onRetryTelegramAuth={attemptTelegramAuth}
+        onOpenWalletModal={() => {
+          setAuthError(null);
+          setWalletModalOpen(true);
+        }}
+        onCloseWalletModal={() => setWalletModalOpen(false)}
+        onSelectTonWallet={handleSelectTonWallet}
       />
     );
   }
@@ -315,10 +324,7 @@ export function UserApp() {
             miningRates={miningRates}
             transactions={transactions}
             activeCampaigns={activeCampaigns}
-            referralLink={
-              referralLink ||
-              buildReferralUrl(profile.userId, platformConfig?.telegramBotUsername)
-            }
+            referralLink={referralLink || buildReferralUrl(profile.userId)}
             onNavigate={setActiveTab}
             onRefresh={loadUserData}
           />
@@ -327,10 +333,7 @@ export function UserApp() {
           <TeamView
             profile={profile}
             platformConfig={platformConfig}
-            referralLink={
-              referralLink ||
-              buildReferralUrl(profile.userId, platformConfig?.telegramBotUsername)
-            }
+            referralLink={referralLink || buildReferralUrl(profile.userId)}
             downstreamMembers={downstreamMembers}
             loading={teamLoading}
           />

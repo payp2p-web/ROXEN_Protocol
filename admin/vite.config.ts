@@ -28,7 +28,7 @@ export default defineConfig({
         if (error) return;
         const manifestPath = path.resolve(__dirname, '../dist-admin/tonconnect-manifest.json');
         if (!fs.existsSync(manifestPath)) return;
-        const siteUrl = resolveTargetSiteUrl('https://admin.roxen.com');
+        const siteUrl = resolveTargetSiteUrl('https://roxen-admin.pages.dev');
         const payload = JSON.stringify(
           {
             url: siteUrl,

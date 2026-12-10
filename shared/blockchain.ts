@@ -10,7 +10,7 @@ import {
 import { apiRequest } from './api';
 import type { TonProofPayload } from './types';
 
-export type TonWalletOption = 'tonkeeper' | 'telegram-wallet' | 'mytonwallet' | 'tonhub' | 'all';
+export type TonWalletOption = 'tonkeeper' | 'mytonwallet' | 'tonhub' | 'all';
 
 export interface WalletConnectionResult {
   address: string;
@@ -57,7 +57,7 @@ function resolveManifestUrl(customManifestUrl?: string | null): string {
     return trimmed;
   }
   if (typeof window === 'undefined') {
-    return 'https://roxen.app/tonconnect-manifest.json';
+    return 'https://roxen-protocol.pages.dev/tonconnect-manifest.json';
   }
   return `${window.location.origin}/tonconnect-manifest.json`;
 }
@@ -75,7 +75,7 @@ function formatTonConnectError(err: unknown): Error {
   ) {
     if (isPrivatePreviewOrigin()) {
       return new Error(
-        'TON wallet could not read tonconnect-manifest.json from a private localhost/preview origin. Open the deployed HTTPS Mini App URL or configure a public Manifest URL in Admin Settings.',
+        'TON wallet could not read tonconnect-manifest.json from a private localhost/preview origin. Open the deployed HTTPS website or configure a public Manifest URL in Admin Settings.',
       );
     }
     return new Error(
@@ -184,11 +184,23 @@ export function isValidTonAddress(address: string): boolean {
   }
 }
 
-export async function connectTonWallet(
-  preferredWallet: TonWalletOption = 'all',
-  forceReconnect = false,
-  customManifestUrl?: string | null,
-): Promise<WalletConnectionResult> {
+async function connectTonWalletInternal(params: {
+  preferredWallet: TonWalletOption;
+  forceReconnect: boolean;
+  customManifestUrl?: string | null;
+  nonceEndpoint: '/api/auth/wallet/nonce' | '/api/wallet/nonce';
+  nonceScope: 'public' | 'user';
+  nonceBody?: Record<string, unknown>;
+}): Promise<WalletConnectionResult> {
+  const {
+    preferredWallet,
+    forceReconnect,
+    customManifestUrl,
+    nonceEndpoint,
+    nonceScope,
+    nonceBody,
+  } = params;
+
   const ui = getTonConnectUI(customManifestUrl);
 
   if (ui.connected || forceReconnect) {
@@ -199,10 +211,10 @@ export async function connectTonWallet(
     }
   }
 
-  const { nonce } = await apiRequest<{ nonce: string; expiresAt: string }>('/api/wallet/nonce', {
+  const { nonce } = await apiRequest<{ nonce: string; expiresAt: string }>(nonceEndpoint, {
     method: 'POST',
-    body: { purpose: 'BIND_WALLET' },
-    scope: 'user',
+    body: nonceBody,
+    scope: nonceScope,
   });
 
   if (!nonce) {
@@ -279,6 +291,34 @@ export async function connectTonWallet(
       cleanup();
       reject(formatTonConnectError(err));
     });
+  });
+}
+
+export async function connectTonWallet(
+  preferredWallet: TonWalletOption = 'all',
+  forceReconnect = false,
+  customManifestUrl?: string | null,
+): Promise<WalletConnectionResult> {
+  return connectTonWalletInternal({
+    preferredWallet,
+    forceReconnect,
+    customManifestUrl,
+    nonceEndpoint: '/api/wallet/nonce',
+    nonceScope: 'user',
+    nonceBody: { purpose: 'BIND_WALLET' },
+  });
+}
+
+export async function connectTonWalletForLogin(
+  preferredWallet: TonWalletOption = 'all',
+  customManifestUrl?: string | null,
+): Promise<WalletConnectionResult> {
+  return connectTonWalletInternal({
+    preferredWallet,
+    forceReconnect: true,
+    customManifestUrl,
+    nonceEndpoint: '/api/auth/wallet/nonce',
+    nonceScope: 'public',
   });
 }
 

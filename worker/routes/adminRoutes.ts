@@ -1,16 +1,31 @@
-import { hmacSha256Hex, randomHex, randomUuid, sha256Hex, timingSafeEqual } from '../lib/crypto';
+import {
+  hashPasswordPbkdf2,
+  randomUuid,
+  timingSafeEqual,
+  verifyPasswordPbkdf2,
+} from '../lib/crypto';
 import { verifyAndProcessDuoRecord } from '../lib/duoService';
 import { computeMiningCountdown } from '../lib/mining';
 import { serializeProtocolSettings, serializeUser } from '../lib/protocolMapper';
-import { allocateNextMemberId, type AuthContext, createSignedSessionToken, writeAuditLog } from '../lib/session';
-import { verifyTelegramInitData } from '../lib/telegramAuth';
+import {
+  allocateNextMemberId,
+  type AuthContext,
+  checkRateLimit,
+  createSignedSessionToken,
+  writeAuditLog,
+} from '../lib/session';
 import {
   fetchLiveProtocolWalletBalances,
+  formatTonAddressFriendly,
   isValidTonAddressServer,
+  normalizeTonAddress,
+  type TonProofInput,
   validateSafeHttpsRpcUrl,
+  verifyTonProofSignature,
 } from '../lib/tonVerify';
 import type {
   AdminPermissionRole,
+  D1Database,
   DbMiningSessionRow,
   DbProtocolSettingsRow,
   DbUserRow,
@@ -46,6 +61,34 @@ export function hasAdminRole(
   return Boolean(auth && auth.adminRole && allowed.includes(auth.adminRole));
 }
 
+const ADMIN_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function resolveAdminClientIp(request: Request): string {
+  return (
+    request.headers.get('CF-Connecting-IP') ||
+    request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() ||
+    'unknown'
+  );
+}
+
+async function ensureAdminCredentialsTable(db: D1Database): Promise<void> {
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS admin_credentials (
+        user_id TEXT PRIMARY KEY,
+        email TEXT NOT NULL UNIQUE,
+        password_hash TEXT NOT NULL,
+        password_salt TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )`,
+    )
+    .run();
+  await db
+    .prepare(`CREATE INDEX IF NOT EXISTS idx_admin_credentials_email ON admin_credentials(email)`)
+    .run();
+}
+
 export async function getProtocolSettings(env: WorkerEnv): Promise<DbProtocolSettingsRow> {
   const row = await env.DB.prepare(`SELECT * FROM protocol_settings WHERE id = 'global' LIMIT 1`).first<DbProtocolSettingsRow>();
   if (!row) {
@@ -62,7 +105,7 @@ export async function handleAdminRequest(
 ): Promise<Response | null> {
   const method = request.method.toUpperCase();
 
-  // 1. Bootstrap status (public check, reveals only locked boolean)
+  // 1. Bootstrap status (public check, reveals only locked & secret requirement)
   if (path === '/api/admin/bootstrap-status' && method === 'GET') {
     const lock = await env.DB.prepare(
       `SELECT locked FROM bootstrap_lock WHERE id = 'admin_bootstrap' LIMIT 1`,
@@ -73,84 +116,98 @@ export async function handleAdminRequest(
     return jsonResponse({
       bootstrapAvailable: !lock?.locked && Number(hasSuperAdmin?.cnt || 0) === 0,
       locked: Boolean(lock?.locked),
-      botUsername: env.TELEGRAM_BOT_USERNAME || '',
+      bootstrapSecretRequired: Boolean(env.ADMIN_BOOTSTRAP_SECRET?.trim()),
     });
   }
 
   // 2. One-time Super Admin Bootstrap (permanently locks after first execution)
   if (path === '/api/admin/bootstrap' && method === 'POST') {
-    const bootstrapSecret = env.ADMIN_BOOTSTRAP_SECRET?.trim() || '';
-    if (!bootstrapSecret) {
-      return errorResponse(
-        'ADMIN_BOOTSTRAP_SECRET is not configured in Cloudflare Secrets.',
-        503,
-      );
+    const ip = resolveAdminClientIp(request);
+    const allowed = await checkRateLimit(env.DB, `admin_bootstrap:${ip}`, 15, 60);
+    if (!allowed) {
+      return errorResponse('Too many bootstrap attempts. Please wait a moment.', 429);
     }
 
+    const bootstrapSecret = env.ADMIN_BOOTSTRAP_SECRET?.trim() || '';
     const body = await parseJsonBody<{
       bootstrapSecret?: string;
-      telegramId?: string;
-      initData?: string;
+      email?: string;
+      password?: string;
       displayName?: string;
     }>(request);
 
-    if (!body.bootstrapSecret || !timingSafeEqual(body.bootstrapSecret.trim(), bootstrapSecret)) {
-      return errorResponse('Invalid bootstrap secret.', 403);
+    if (bootstrapSecret) {
+      if (!body.bootstrapSecret || !timingSafeEqual(body.bootstrapSecret.trim(), bootstrapSecret)) {
+        return errorResponse('Invalid bootstrap secret.', 403);
+      }
     }
+
+    const email = String(body.email || '').trim().toLowerCase();
+    const password = String(body.password || '');
+    const displayName = String(body.displayName || 'Super Admin').trim().slice(0, 40) || 'Super Admin';
+
+    if (!ADMIN_EMAIL_REGEX.test(email)) {
+      return errorResponse('A valid administrator email address is required.', 400);
+    }
+    if (password.length < 8 || password.length > 128) {
+      return errorResponse('Password must be between 8 and 128 characters.', 400);
+    }
+
+    await ensureAdminCredentialsTable(env.DB);
 
     const lock = await env.DB.prepare(
       `SELECT locked FROM bootstrap_lock WHERE id = 'admin_bootstrap' LIMIT 1`,
     ).first<{ locked: number }>();
-    if (lock?.locked) {
+    const existingSuperAdmins = await env.DB.prepare(
+      `SELECT COUNT(*) AS cnt FROM admin_roles WHERE role = 'super_admin'`,
+    ).first<{ cnt: number }>();
+    if (lock?.locked || Number(existingSuperAdmins?.cnt || 0) > 0) {
       return errorResponse('Super Admin bootstrap is already permanently locked.', 409);
     }
 
-    let telegramId = (body.telegramId || '').trim();
-    let tgUsername = '';
-    let tgFirstName = (body.displayName || 'Super Admin').trim().slice(0, 60);
-    let tgLastName = '';
-    let tgPhoto = '';
-
-    if (body.initData?.trim() && env.TELEGRAM_BOT_TOKEN?.trim()) {
-      const verified = await verifyTelegramInitData(body.initData, env.TELEGRAM_BOT_TOKEN);
-      telegramId = verified.telegramId;
-      tgUsername = verified.username;
-      tgFirstName = verified.firstName || tgFirstName;
-      tgLastName = verified.lastName;
-      tgPhoto = verified.photoUrl;
+    const existingEmail = await env.DB.prepare(
+      `SELECT user_id FROM admin_credentials WHERE email = ? LIMIT 1`,
+    )
+      .bind(email)
+      .first<{ user_id: string }>();
+    if (existingEmail) {
+      return errorResponse('An administrator account with this email already exists.', 409);
     }
 
-    if (!/^[0-9]{1,20}$/.test(telegramId)) {
-      return errorResponse('A valid numeric Telegram User ID is required for Super Admin.', 400);
-    }
-
+    const accountIdentifier = `email:${email}`;
     const nowIso = new Date().toISOString();
+    const { hash: hashHex, salt: saltHex } = await hashPasswordPbkdf2(password);
+
+    const lockRes = await env.DB.prepare(
+      `UPDATE bootstrap_lock SET locked = 1, bootstrapped_at = ? WHERE id = 'admin_bootstrap' AND locked = 0`,
+    )
+      .bind(nowIso)
+      .run();
+    if (!lockRes.meta.changes) {
+      return errorResponse('Super Admin bootstrap is already permanently locked.', 409);
+    }
+
     let user = await env.DB.prepare(`SELECT * FROM users WHERE telegram_id = ? LIMIT 1`)
-      .bind(telegramId)
+      .bind(accountIdentifier)
       .first<DbUserRow>();
 
     if (!user) {
       const userId = randomUuid();
       const memberId = await allocateNextMemberId(env.DB);
       const defaultUsername = `User${memberId}`;
-      const displayName = tgFirstName || defaultUsername;
       await env.DB.prepare(
         `INSERT INTO users (
           id, member_id, telegram_id, telegram_username, telegram_first_name, telegram_last_name,
           telegram_photo_url, display_name, default_username, avatar_url, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, '', ?, '', '', ?, ?, '', ?, ?)`,
       )
         .bind(
           userId,
           memberId,
-          telegramId,
-          tgUsername,
-          tgFirstName,
-          tgLastName,
-          tgPhoto,
+          accountIdentifier,
+          displayName,
           displayName,
           defaultUsername,
-          tgPhoto,
           nowIso,
           nowIso,
         )
@@ -165,28 +222,40 @@ export async function handleAdminRequest(
     }
 
     await env.DB.prepare(
+      `INSERT INTO admin_credentials (user_id, email, password_hash, password_salt, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         email = excluded.email,
+         password_hash = excluded.password_hash,
+         password_salt = excluded.password_salt,
+         updated_at = excluded.updated_at`,
+    )
+      .bind(user.id, email, hashHex, saltHex, nowIso, nowIso)
+      .run();
+
+    await env.DB.prepare(
       `INSERT INTO admin_roles (id, user_id, telegram_id, role, granted_by_user_id, created_at, updated_at)
        VALUES (?, ?, ?, 'super_admin', ?, ?, ?)
        ON CONFLICT(user_id) DO UPDATE SET role = 'super_admin', updated_at = excluded.updated_at`,
     )
-      .bind(randomUuid(), user.id, telegramId, user.id, nowIso, nowIso)
+      .bind(randomUuid(), user.id, accountIdentifier, user.id, nowIso, nowIso)
       .run();
 
     await env.DB.prepare(
-      `UPDATE bootstrap_lock SET locked = 1, bootstrapped_user_id = ?, bootstrapped_at = ? WHERE id = 'admin_bootstrap'`,
+      `UPDATE bootstrap_lock SET bootstrapped_user_id = ? WHERE id = 'admin_bootstrap'`,
     )
-      .bind(user.id, nowIso)
+      .bind(user.id)
       .run();
 
     const session = await createSignedSessionToken(env, user.id, 'admin_bootstrap');
     await writeAuditLog(env.DB, {
       actorUserId: user.id,
-      actorLabel: `TG:${telegramId}`,
+      actorLabel: `Member #${user.member_id} (${email})`,
       actorRole: 'super_admin',
       action: 'SUPER_ADMIN_BOOTSTRAPPED',
       targetType: 'admin_roles',
       targetId: user.id,
-      summary: `Initial Super Admin (Telegram ID ${telegramId}, Member #${user.member_id}) bootstrapped and bootstrap permanently locked.`,
+      summary: `Initial Super Admin (${email}, Member #${user.member_id}) bootstrapped and bootstrap permanently locked.`,
     });
 
     return jsonResponse({
@@ -197,80 +266,178 @@ export async function handleAdminRequest(
     });
   }
 
-  // 3. Admin Login via Telegram WebApp initData
-  if (path === '/api/admin/auth/telegram' && method === 'POST') {
-    if (!env.TELEGRAM_BOT_TOKEN?.trim()) {
-      return errorResponse('TELEGRAM_BOT_TOKEN is not configured on the server.', 503);
-    }
-    const body = await parseJsonBody<{ initData?: string }>(request);
-    const verified = await verifyTelegramInitData(body.initData || '', env.TELEGRAM_BOT_TOKEN);
+  // 3. Admin Login via Email + Password
+  if (path === '/api/admin/auth/login' && method === 'POST') {
+    const ip = resolveAdminClientIp(request);
+    const body = await parseJsonBody<{ email?: string; password?: string }>(request);
+    const email = String(body.email || '').trim().toLowerCase();
+    const password = String(body.password || '');
 
-    const user = await env.DB.prepare(`SELECT * FROM users WHERE telegram_id = ? LIMIT 1`)
-      .bind(verified.telegramId)
+    const allowed = await checkRateLimit(env.DB, `admin_login:${ip}:${email || 'anon'}`, 20, 60);
+    if (!allowed) {
+      return errorResponse('Too many login attempts. Please wait a minute and try again.', 429);
+    }
+
+    if (!ADMIN_EMAIL_REGEX.test(email) || !password) {
+      return errorResponse('Valid email and password are required.', 400);
+    }
+
+    await ensureAdminCredentialsTable(env.DB);
+
+    const cred = await env.DB.prepare(
+      `SELECT c.user_id, c.email, c.password_hash, c.password_salt, r.role
+       FROM admin_credentials c
+       JOIN admin_roles r ON r.user_id = c.user_id
+       WHERE c.email = ?
+       LIMIT 1`,
+    )
+      .bind(email)
+      .first<{
+        user_id: string;
+        email: string;
+        password_hash: string;
+        password_salt: string;
+        role: AdminPermissionRole;
+      }>();
+
+    if (!cred) {
+      return errorResponse('Invalid administrator email or password.', 401);
+    }
+
+    const passwordValid = await verifyPasswordPbkdf2(
+      password,
+      cred.password_hash,
+      cred.password_salt,
+    );
+    if (!passwordValid) {
+      return errorResponse('Invalid administrator email or password.', 401);
+    }
+
+    const user = await env.DB.prepare(`SELECT * FROM users WHERE id = ? LIMIT 1`)
+      .bind(cred.user_id)
       .first<DbUserRow>();
     if (!user) {
-      return errorResponse('Telegram account is not registered or authorized as Admin.', 403);
+      return errorResponse('Administrator account record not found.', 404);
+    }
+    if (user.account_status === 'SUSPENDED') {
+      return errorResponse('This administrator account is currently suspended.', 403);
+    }
+
+    const session = await createSignedSessionToken(env, user.id, 'admin_email');
+    return jsonResponse({
+      token: session.token,
+      expiresAt: session.expiresAt,
+      role: cred.role,
+      user: serializeUser(user),
+    });
+  }
+
+  // 4. Admin Login via TON Connect ton_proof signature
+  if (path === '/api/admin/auth/wallet' && method === 'POST') {
+    const ip = resolveAdminClientIp(request);
+    const allowed = await checkRateLimit(env.DB, `admin_wallet:${ip}`, 25, 60);
+    if (!allowed) {
+      return errorResponse('Too many wallet sign-in attempts. Please wait a moment.', 429);
+    }
+
+    const body = await parseJsonBody<{
+      rawAddress?: string;
+      friendlyAddress?: string;
+      publicKey?: string;
+      chainId?: string;
+      tonProof?: TonProofInput;
+    }>(request);
+
+    const rawAddress = String(body.rawAddress || '').trim();
+    const publicKey = String(body.publicKey || '').trim();
+    const tonProof = body.tonProof;
+
+    if (!rawAddress || !publicKey || !tonProof || !tonProof.payload || !tonProof.signature) {
+      return errorResponse('Complete TON Connect ton_proof signature payload is required.', 400);
+    }
+    if (!isValidTonAddressServer(rawAddress)) {
+      return errorResponse('Invalid TON wallet address format.', 400);
+    }
+
+    const settings = await getProtocolSettings(env);
+    if (
+      body.chainId &&
+      settings.ton_chain_id &&
+      body.chainId.trim() !== settings.ton_chain_id.trim()
+    ) {
+      return errorResponse(
+        `Wallet is on the wrong TON network. Please switch to ${
+          settings.ton_network === 'testnet' ? 'TON Testnet (-3)' : 'TON Mainnet (-239)'
+        }.`,
+        400,
+      );
+    }
+
+    const nonceRow = await env.DB.prepare(
+      `SELECT nonce, purpose, expires_at, used_at FROM wallet_nonces WHERE nonce = ? LIMIT 1`,
+    )
+      .bind(tonProof.payload)
+      .first<{ nonce: string; purpose: string; expires_at: string; used_at: string | null }>();
+
+    if (
+      !nonceRow ||
+      nonceRow.purpose !== 'LOGIN' ||
+      nonceRow.used_at ||
+      Date.parse(nonceRow.expires_at) <= Date.now()
+    ) {
+      return errorResponse('Wallet sign-in challenge expired or invalid. Try again.', 400);
+    }
+
+    const validSig = await verifyTonProofSignature({
+      rawAddress,
+      publicKeyHex: publicKey,
+      tonProof,
+      expectedNonce: nonceRow.nonce,
+    });
+    if (!validSig) {
+      return errorResponse('TON wallet ownership signature verification failed.', 401);
+    }
+
+    const nowIso = new Date().toISOString();
+    await env.DB.prepare(`UPDATE wallet_nonces SET used_at = ? WHERE nonce = ?`)
+      .bind(nowIso, nonceRow.nonce)
+      .run();
+
+    const walletNormalized = normalizeTonAddress(rawAddress);
+    const user = await env.DB.prepare(`SELECT * FROM users WHERE wallet_normalized = ? LIMIT 1`)
+      .bind(walletNormalized)
+      .first<DbUserRow>();
+    if (!user) {
+      return errorResponse('Connected TON wallet is not registered to any authorized Admin.', 403);
+    }
+    if (user.account_status === 'SUSPENDED') {
+      return errorResponse('This administrator account is currently suspended.', 403);
     }
 
     const adminRow = await env.DB.prepare(`SELECT role FROM admin_roles WHERE user_id = ? LIMIT 1`)
       .bind(user.id)
       .first<{ role: AdminPermissionRole }>();
     if (!adminRow) {
-      return errorResponse('This Telegram account does not have an authorized Admin role.', 403);
+      return errorResponse('This TON wallet does not hold an authorized Admin role.', 403);
     }
 
-    const session = await createSignedSessionToken(env, user.id, 'telegram_webapp');
-    return jsonResponse({
-      token: session.token,
-      expiresAt: session.expiresAt,
-      role: adminRow.role,
-      user: serializeUser(user),
-    });
-  }
-
-  // 4. Admin Login via one-time Telegram Bot code (/admin_login command)
-  if (path === '/api/admin/auth/code' && method === 'POST') {
-    const body = await parseJsonBody<{ telegramId?: string; code?: string }>(request);
-    const tgId = (body.telegramId || '').trim();
-    const code = (body.code || '').trim().toUpperCase();
-    if (!/^[0-9]{1,20}$/.test(tgId) || code.length < 6) {
-      return errorResponse('Telegram ID and valid one-time verification code are required.', 400);
-    }
-
-    const codeHash = await sha256Hex(`${tgId}:${code}`);
-    const codeRow = await env.DB.prepare(
-      `SELECT code_hash, user_id, expires_at, used_at FROM admin_login_codes WHERE code_hash = ? AND telegram_id = ? LIMIT 1`,
+    const friendly = formatTonAddressFriendly(rawAddress, settings.ton_network === 'testnet');
+    await env.DB.prepare(
+      `UPDATE users SET wallet_address = ?, wallet_public_key = ?, wallet_verified_at = ?, updated_at = ? WHERE id = ?`,
     )
-      .bind(codeHash, tgId)
-      .first<{ code_hash: string; user_id: string; expires_at: string; used_at: string | null }>();
-
-    if (!codeRow || codeRow.used_at || Date.parse(codeRow.expires_at) <= Date.now()) {
-      return errorResponse('Invalid or expired Telegram Admin login code.', 401);
-    }
-
-    const adminRow = await env.DB.prepare(`SELECT role FROM admin_roles WHERE user_id = ? LIMIT 1`)
-      .bind(codeRow.user_id)
-      .first<{ role: AdminPermissionRole }>();
-    if (!adminRow) {
-      return errorResponse('User does not hold an active Admin role.', 403);
-    }
-
-    const nowIso = new Date().toISOString();
-    await env.DB.prepare(`UPDATE admin_login_codes SET used_at = ? WHERE code_hash = ?`)
-      .bind(nowIso, codeHash)
+      .bind(friendly, publicKey, nowIso, nowIso, user.id)
       .run();
 
-    const user = await env.DB.prepare(`SELECT * FROM users WHERE id = ? LIMIT 1`)
-      .bind(codeRow.user_id)
+    const updatedUser = await env.DB.prepare(`SELECT * FROM users WHERE id = ? LIMIT 1`)
+      .bind(user.id)
       .first<DbUserRow>();
-    if (!user) return errorResponse('Admin user record not found.', 404);
 
-    const session = await createSignedSessionToken(env, user.id, 'telegram_login');
+    const session = await createSignedSessionToken(env, user.id, 'admin_wallet');
     return jsonResponse({
       token: session.token,
       expiresAt: session.expiresAt,
       role: adminRow.role,
-      user: serializeUser(user),
+      user: serializeUser(updatedUser || user),
     });
   }
 
@@ -290,7 +457,7 @@ export async function handleAdminRequest(
   // GET /api/admin/settings
   if (path === '/api/admin/settings' && method === 'GET') {
     const settings = await getProtocolSettings(env);
-    return jsonResponse(serializeProtocolSettings(settings, env.TELEGRAM_BOT_USERNAME || ''));
+    return jsonResponse(serializeProtocolSettings(settings));
   }
 
   // PATCH /api/admin/settings (super_admin ONLY)
@@ -382,8 +549,8 @@ export async function handleAdminRequest(
       .bind(
         String(body.platformName ?? current.platform_name ?? 'ROXEN').trim().slice(0, 60) || 'ROXEN',
         logoUrl,
-        String(body.telegramUrl ?? current.telegram_url ?? '').trim().slice(0, 300),
-        String(body.telegramBotUsername ?? current.telegram_bot_username ?? '').trim().slice(0, 64),
+        '',
+        '',
         tonNetwork,
         tonChainId,
         safeRpc,
@@ -414,7 +581,7 @@ export async function handleAdminRequest(
 
     await writeAuditLog(env.DB, {
       actorUserId: auth.user.id,
-      actorLabel: `Member #${auth.user.member_id} (TG:${auth.user.telegram_id})`,
+      actorLabel: `Member #${auth.user.member_id}`,
       actorRole: auth.adminRole,
       action: 'PROTOCOL_SETTINGS_UPDATED',
       targetType: 'protocol_settings',
@@ -423,7 +590,7 @@ export async function handleAdminRequest(
     });
 
     const updated = await getProtocolSettings(env);
-    return jsonResponse(serializeProtocolSettings(updated, env.TELEGRAM_BOT_USERNAME || ''));
+    return jsonResponse(serializeProtocolSettings(updated));
   }
 
   // GET /api/admin/nft-mining
@@ -761,7 +928,7 @@ export async function handleAdminRequest(
     if (!title) return errorResponse('Task title is required.', 400);
     const rewardRoxen = Math.max(0, Number(body.rewardRoxen ?? 0) || 0);
     const maxCompletions = Math.max(0, Math.floor(Number(body.maxCompletions ?? 0) || 0));
-    const taskType = ['telegram_join', 'link_visit', 'social', 'custom'].includes(String(body.taskType))
+    const taskType = ['link_visit', 'social', 'custom'].includes(String(body.taskType))
       ? String(body.taskType)
       : 'link_visit';
     const actionUrl = String(body.actionUrl || '').trim().slice(0, 400);
@@ -924,10 +1091,12 @@ export async function handleAdminRequest(
 
   // Admin Roles Management
   if (path === '/api/admin/roles' && method === 'GET') {
+    await ensureAdminCredentialsTable(env.DB);
     const res = await env.DB.prepare(
-      `SELECT r.*, u.member_id, u.display_name, u.telegram_username
+      `SELECT r.*, u.member_id, u.display_name, u.wallet_address, c.email AS admin_email
        FROM admin_roles r
        JOIN users u ON u.id = r.user_id
+       LEFT JOIN admin_credentials c ON c.user_id = r.user_id
        ORDER BY r.created_at ASC`,
     ).all();
     return jsonResponse({ admins: res.results });
@@ -937,29 +1106,135 @@ export async function handleAdminRequest(
     if (!hasAdminRole(auth, ['super_admin'])) {
       return errorResponse('Only Super Admin can grant administrator roles.', 403);
     }
-    const body = await parseJsonBody<{ telegramId?: string; memberId?: number; role?: string }>(
-      request,
-    );
+    const body = await parseJsonBody<{
+      memberId?: number;
+      walletAddress?: string;
+      email?: string;
+      password?: string;
+      displayName?: string;
+      role?: string;
+    }>(request);
     const validRoles: AdminPermissionRole[] = ['super_admin', 'finance_admin', 'moderator', 'auditor'];
     const targetRole = validRoles.includes(body.role as AdminPermissionRole)
       ? (body.role as AdminPermissionRole)
       : 'moderator';
 
+    await ensureAdminCredentialsTable(env.DB);
+
+    const email = String(body.email || '').trim().toLowerCase();
+    const password = String(body.password || '');
+    const walletInput = String(body.walletAddress || '').trim();
+    const nowIso = new Date().toISOString();
+
     let targetUser: DbUserRow | null = null;
-    if (body.telegramId?.trim()) {
-      targetUser = await env.DB.prepare(`SELECT * FROM users WHERE telegram_id = ? LIMIT 1`)
-        .bind(body.telegramId.trim())
-        .first<DbUserRow>();
-    } else if (body.memberId && Number.isInteger(Number(body.memberId))) {
+
+    if (body.memberId && Number.isInteger(Number(body.memberId))) {
       targetUser = await env.DB.prepare(`SELECT * FROM users WHERE member_id = ? LIMIT 1`)
         .bind(Number(body.memberId))
         .first<DbUserRow>();
-    }
-    if (!targetUser) {
-      return errorResponse('Target user must open ROXEN in Telegram first so their account exists.', 404);
+    } else if (walletInput) {
+      if (!isValidTonAddressServer(walletInput)) {
+        return errorResponse('Invalid TON wallet address.', 400);
+      }
+      const normWallet = normalizeTonAddress(walletInput);
+      targetUser = await env.DB.prepare(`SELECT * FROM users WHERE wallet_normalized = ? LIMIT 1`)
+        .bind(normWallet)
+        .first<DbUserRow>();
+    } else if (email) {
+      if (!ADMIN_EMAIL_REGEX.test(email)) {
+        return errorResponse('Valid email address is required.', 400);
+      }
+      const credMatch = await env.DB.prepare(
+        `SELECT user_id FROM admin_credentials WHERE email = ? LIMIT 1`,
+      )
+        .bind(email)
+        .first<{ user_id: string }>();
+      if (credMatch) {
+        targetUser = await env.DB.prepare(`SELECT * FROM users WHERE id = ? LIMIT 1`)
+          .bind(credMatch.user_id)
+          .first<DbUserRow>();
+      }
     }
 
-    const nowIso = new Date().toISOString();
+    if (!targetUser && email) {
+      if (password.length < 8 || password.length > 128) {
+        return errorResponse(
+          'Password (8-128 chars) is required when creating a new email administrator.',
+          400,
+        );
+      }
+      const userId = randomUuid();
+      const memberId = await allocateNextMemberId(env.DB);
+      const defaultUsername = `User${memberId}`;
+      const displayName = String(body.displayName || '').trim().slice(0, 40) || defaultUsername;
+      const accountIdentifier = `email:${email}`;
+
+      await env.DB.prepare(
+        `INSERT INTO users (
+          id, member_id, telegram_id, telegram_username, telegram_first_name, telegram_last_name,
+          telegram_photo_url, display_name, default_username, avatar_url, created_at, updated_at
+        ) VALUES (?, ?, ?, '', ?, '', '', ?, ?, '', ?, ?)`,
+      )
+        .bind(
+          userId,
+          memberId,
+          accountIdentifier,
+          displayName,
+          displayName,
+          defaultUsername,
+          nowIso,
+          nowIso,
+        )
+        .run();
+
+      targetUser = await env.DB.prepare(`SELECT * FROM users WHERE id = ? LIMIT 1`)
+        .bind(userId)
+        .first<DbUserRow>();
+    }
+
+    if (!targetUser) {
+      return errorResponse(
+        'Target user not found. Connect their TON wallet on the website first or provide Email + Password.',
+        404,
+      );
+    }
+
+    if (email) {
+      if (!ADMIN_EMAIL_REGEX.test(email)) {
+        return errorResponse('Valid email address is required.', 400);
+      }
+      const existingOwner = await env.DB.prepare(
+        `SELECT user_id FROM admin_credentials WHERE email = ? LIMIT 1`,
+      )
+        .bind(email)
+        .first<{ user_id: string }>();
+      if (existingOwner && existingOwner.user_id !== targetUser.id) {
+        return errorResponse('That email is already linked to another administrator.', 409);
+      }
+      if (password) {
+        if (password.length < 8 || password.length > 128) {
+          return errorResponse('Password must be between 8 and 128 characters.', 400);
+        }
+        const { hash: hashHex, salt: saltHex } = await hashPasswordPbkdf2(password);
+        await env.DB.prepare(
+          `INSERT INTO admin_credentials (user_id, email, password_hash, password_salt, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(user_id) DO UPDATE SET
+             email = excluded.email,
+             password_hash = excluded.password_hash,
+             password_salt = excluded.password_salt,
+             updated_at = excluded.updated_at`,
+        )
+          .bind(targetUser.id, email, hashHex, saltHex, nowIso, nowIso)
+          .run();
+      } else if (!existingOwner) {
+        return errorResponse(
+          'Password (8-128 chars) is required when assigning an email login to this administrator.',
+          400,
+        );
+      }
+    }
+
     await env.DB.prepare(
       `INSERT INTO admin_roles (id, user_id, telegram_id, role, granted_by_user_id, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -983,7 +1258,7 @@ export async function handleAdminRequest(
       action: 'ADMIN_ROLE_GRANTED',
       targetType: 'admin_roles',
       targetId: targetUser.id,
-      summary: `Granted ${targetRole} role to Member #${targetUser.member_id} (TG:${targetUser.telegram_id}).`,
+      summary: `Granted ${targetRole} role to Member #${targetUser.member_id}${email ? ` (${email})` : ''}.`,
     });
 
     return jsonResponse({ ok: true });
@@ -1254,35 +1529,4 @@ export async function handleAdminRequest(
   }
 
   return null;
-}
-
-// Helper exported for Telegram bot webhook to generate a one-time admin login code
-export async function issueAdminBotLoginCode(
-  env: WorkerEnv,
-  telegramId: string,
-): Promise<{ code: string; expiresInMinutes: number } | null> {
-  const user = await env.DB.prepare(`SELECT id FROM users WHERE telegram_id = ? LIMIT 1`)
-    .bind(telegramId)
-    .first<{ id: string }>();
-  if (!user) return null;
-  const adminRow = await env.DB.prepare(`SELECT role FROM admin_roles WHERE user_id = ? LIMIT 1`)
-    .bind(user.id)
-    .first<{ role: string }>();
-  if (!adminRow) return null;
-
-  const rawCode = (await hmacSha256Hex(randomHex(16), `${telegramId}:${Date.now()}`))
-    .slice(0, 8)
-    .toUpperCase();
-  const codeHash = await sha256Hex(`${telegramId}:${rawCode}`);
-  const now = new Date();
-  const expiresAt = new Date(now.getTime() + 10 * 60 * 1000).toISOString();
-
-  await env.DB.prepare(
-    `INSERT INTO admin_login_codes (code_hash, telegram_id, user_id, expires_at, created_at)
-     VALUES (?, ?, ?, ?, ?)`,
-  )
-    .bind(codeHash, telegramId, user.id, expiresAt, now.toISOString())
-    .run();
-
-  return { code: rawCode, expiresInMinutes: 10 };
 }

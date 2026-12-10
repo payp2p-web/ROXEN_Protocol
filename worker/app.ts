@@ -1,4 +1,4 @@
-import { randomHex, randomUuid, timingSafeEqual } from './lib/crypto';
+import { randomHex, randomUuid } from './lib/crypto';
 import {
   DUO_PRICE_GRAM,
   verifyAndProcessDuoRecord,
@@ -17,11 +17,6 @@ import {
   writeAuditLog,
 } from './lib/session';
 import {
-  parseReferralStartParam,
-  sendTelegramBotMessage,
-  verifyTelegramInitData,
-} from './lib/telegramAuth';
-import {
   extractMsgHashFromBoc,
   formatTonAddressFriendly,
   isValidTonAddressServer,
@@ -35,7 +30,6 @@ import {
   errorResponse,
   getProtocolSettings,
   handleAdminRequest,
-  issueAdminBotLoginCode,
   jsonResponse,
   parseJsonBody,
 } from './routes/adminRoutes';
@@ -79,11 +73,8 @@ function isOriginAllowed(request: Request, env: WorkerEnv): boolean {
       if (extras.includes(origUrl.origin)) return true;
     }
 
-    // Allow Telegram WebApp hosts, Cloudflare Pages/Workers domains & local dev
+    // Allow configured Cloudflare Pages/Workers domains & local dev
     if (
-      origUrl.hostname === 'telegram.org' ||
-      origUrl.hostname.endsWith('.telegram.org') ||
-      origUrl.hostname.endsWith('.t.me') ||
       origUrl.hostname.endsWith('.pages.dev') ||
       origUrl.hostname.endsWith('.workers.dev') ||
       origUrl.hostname === 'localhost' ||
@@ -128,7 +119,7 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
   }
 
   // Enforce foreign-origin check on state-changing requests
-  if (method !== 'GET' && method !== 'HEAD' && path !== '/api/telegram/webhook') {
+  if (method !== 'GET' && method !== 'HEAD') {
     if (!isOriginAllowed(request, env)) {
       return errorResponse('Origin not allowed.', 403);
     }
@@ -153,8 +144,7 @@ async function dispatchApiRequest(
       return jsonResponse({
         ok: true,
         database: 'cloudflare-d1',
-        telegramConfigured: Boolean(env.TELEGRAM_BOT_TOKEN?.trim()),
-        botUsername: settings.telegram_bot_username || env.TELEGRAM_BOT_USERNAME || '',
+        authMode: 'web_ton_connect',
         tonNetwork: settings.ton_network || 'mainnet',
         serverTime: new Date().toISOString(),
       });
@@ -163,7 +153,7 @@ async function dispatchApiRequest(
     // 2. Public Settings & Campaigns
     if (path === '/api/public/settings' && method === 'GET') {
       const settings = await getProtocolSettings(env);
-      const serialized = serializeProtocolSettings(settings, env.TELEGRAM_BOT_USERNAME || '');
+      const serialized = serializeProtocolSettings(settings);
       const campsRes = await env.DB.prepare(
         `SELECT * FROM airdrop_campaigns WHERE status = 'ACTIVE' ORDER BY created_at DESC LIMIT 20`,
       ).all();
@@ -173,131 +163,139 @@ async function dispatchApiRequest(
       });
     }
 
-    // 3. Telegram Bot Webhook
-    if (path === '/api/telegram/webhook' && method === 'POST') {
-      const expectedSecret = env.TELEGRAM_WEBHOOK_SECRET?.trim() || '';
-      if (expectedSecret) {
-        const provided = request.headers.get('X-Telegram-Bot-Api-Secret-Token') || '';
-        if (!timingSafeEqual(provided, expectedSecret)) {
-          return errorResponse('Invalid webhook secret token.', 401);
-        }
+    // 3. Public TON Connect Login Challenge Nonce
+    if (path === '/api/auth/wallet/nonce' && method === 'POST') {
+      const ip = resolveClientIp(request);
+      const allowed = await checkRateLimit(env.DB, `wallet_nonce:${ip}`, 60, 60);
+      if (!allowed) {
+        return errorResponse('Too many wallet verification requests. Please wait a moment.', 429);
       }
-
-      const update = await parseJsonBody<{
-        message?: {
-          chat?: { id?: number | string };
-          from?: { id?: number | string; first_name?: string; username?: string };
-          text?: string;
-        };
-      }>(request);
-
-      const msg = update.message;
-      const chatId = msg?.chat?.id;
-      const fromId = msg?.from?.id ? String(msg.from.id) : '';
-      const text = (msg?.text || '').trim();
-      const botToken = env.TELEGRAM_BOT_TOKEN?.trim() || '';
-      const settings = await getProtocolSettings(env);
-      const appUrl = (env.APP_URL || `${url.origin}`).replace(/\/+$/, '');
-
-      if (chatId && text.startsWith('/start')) {
-        const startPayload = text.split(/\s+/)[1] || '';
-        const refId = parseReferralStartParam(startPayload);
-        const launchUrl = refId ? `${appUrl}/?ref=${refId}` : appUrl;
-        await sendTelegramBotMessage(
-          botToken,
-          chatId,
-          `Welcome to <b>${settings.platform_name || 'ROXEN'}</b>!\n\nTap below to open your Telegram Mini App dashboard, connect your TON wallet, and manage DUO & NFT Mining.`,
-          {
-            inline_keyboard: [
-              [{ text: `Open ${settings.platform_name || 'ROXEN'}`, web_app: { url: launchUrl } }],
-            ],
-          },
-        );
-      } else if (chatId && fromId && text.startsWith('/admin_login')) {
-        const issued = await issueAdminBotLoginCode(env, fromId);
-        if (issued) {
-          await sendTelegramBotMessage(
-            botToken,
-            chatId,
-            `<b>ROXEN Admin One-Time Code</b>\n\nTelegram ID: <code>${fromId}</code>\nCode: <code>${issued.code}</code>\n\nExpires in ${issued.expiresInMinutes} minutes.`,
-          );
-        } else {
-          await sendTelegramBotMessage(
-            botToken,
-            chatId,
-            'This Telegram account does not have authorized ROXEN Admin permissions.',
-          );
-        }
-      }
-
-      return jsonResponse({ ok: true });
+      const nonce = randomHex(24);
+      const now = new Date();
+      const expiresAt = new Date(now.getTime() + 10 * 60 * 1000).toISOString();
+      await env.DB.prepare(
+        `INSERT INTO wallet_nonces (nonce, purpose, user_id, expires_at, created_at)
+         VALUES (?, 'LOGIN', NULL, ?, ?)`,
+      )
+        .bind(nonce, expiresAt, now.toISOString())
+        .run();
+      return jsonResponse({ nonce, expiresAt });
     }
 
-    // 4. Official Telegram WebApp Authentication
-    if (path === '/api/auth/telegram' && method === 'POST') {
+    // 4. Website User Login / Registration via TON Connect ton_proof
+    if (path === '/api/auth/wallet/verify' && method === 'POST') {
       const ip = resolveClientIp(request);
-      const allowed = await checkRateLimit(env.DB, `tg_auth:${ip}`, 40, 60);
+      const allowed = await checkRateLimit(env.DB, `wallet_auth:${ip}`, 40, 60);
       if (!allowed) {
         return errorResponse('Too many authentication attempts. Please wait a moment.', 429);
       }
 
-      if (!env.TELEGRAM_BOT_TOKEN?.trim()) {
+      const body = await parseJsonBody<{
+        rawAddress?: string;
+        friendlyAddress?: string;
+        publicKey?: string;
+        chainId?: string;
+        tonProof?: TonProofInput;
+        referralMemberId?: number | null;
+        displayName?: string;
+      }>(request);
+
+      const rawAddress = String(body.rawAddress || '').trim();
+      const publicKey = String(body.publicKey || '').trim();
+      const tonProof = body.tonProof;
+
+      if (!rawAddress || !publicKey || !tonProof || !tonProof.payload || !tonProof.signature) {
+        return errorResponse('Complete TON Connect ton_proof signature payload is required.', 400);
+      }
+      if (!isValidTonAddressServer(rawAddress)) {
+        return errorResponse('Invalid TON wallet address format.', 400);
+      }
+
+      const settings = await getProtocolSettings(env);
+      if (
+        body.chainId &&
+        settings.ton_chain_id &&
+        body.chainId.trim() !== settings.ton_chain_id.trim()
+      ) {
         return errorResponse(
-          'TELEGRAM_BOT_TOKEN is not configured on the Cloudflare Worker.',
-          503,
+          `Wallet is on the wrong TON network. Please switch to ${
+            settings.ton_network === 'testnet' ? 'TON Testnet (-3)' : 'TON Mainnet (-239)'
+          }.`,
+          400,
         );
       }
 
-      const body = await parseJsonBody<{ initData?: string; referralMemberId?: number | null }>(
-        request,
-      );
-      const verified = await verifyTelegramInitData(body.initData || '', env.TELEGRAM_BOT_TOKEN);
-      const nowIso = new Date().toISOString();
+      const nonceRow = await env.DB.prepare(
+        `SELECT nonce, purpose, expires_at, used_at FROM wallet_nonces WHERE nonce = ? LIMIT 1`,
+      )
+        .bind(tonProof.payload)
+        .first<{ nonce: string; purpose: string; expires_at: string; used_at: string | null }>();
 
-      let user = await env.DB.prepare(`SELECT * FROM users WHERE telegram_id = ? LIMIT 1`)
-        .bind(verified.telegramId)
+      if (
+        !nonceRow ||
+        nonceRow.purpose !== 'LOGIN' ||
+        nonceRow.used_at ||
+        Date.parse(nonceRow.expires_at) <= Date.now()
+      ) {
+        return errorResponse('Wallet login challenge expired or invalid. Try again.', 400);
+      }
+
+      const validSig = await verifyTonProofSignature({
+        rawAddress,
+        publicKeyHex: publicKey,
+        tonProof,
+        expectedNonce: nonceRow.nonce,
+      });
+      if (!validSig) {
+        return errorResponse('TON wallet ownership signature verification failed.', 401);
+      }
+
+      const nowIso = new Date().toISOString();
+      await env.DB.prepare(`UPDATE wallet_nonces SET used_at = ? WHERE nonce = ?`)
+        .bind(nowIso, nonceRow.nonce)
+        .run();
+
+      const walletNormalized = normalizeTonAddress(rawAddress);
+      const isTestnet = settings.ton_network === 'testnet';
+      const friendlyAddress =
+        body.friendlyAddress && isValidTonAddressServer(body.friendlyAddress)
+          ? body.friendlyAddress.trim()
+          : formatTonAddressFriendly(rawAddress, isTestnet);
+
+      let user = await env.DB.prepare(`SELECT * FROM users WHERE wallet_normalized = ? LIMIT 1`)
+        .bind(walletNormalized)
         .first<DbUserRow>();
 
+      let isNewAccount = false;
+
       if (user) {
-        // Keep read-only Telegram identity fields fresh; NEVER overwrite custom display_name or avatar_url
         await env.DB.prepare(
           `UPDATE users
-           SET telegram_username = ?,
-               telegram_first_name = ?,
-               telegram_last_name = ?,
-               telegram_photo_url = CASE WHEN ? != '' THEN ? ELSE telegram_photo_url END,
+           SET wallet_address = ?,
+               wallet_public_key = ?,
+               wallet_verified_at = ?,
                updated_at = ?
            WHERE id = ?`,
         )
-          .bind(
-            verified.username,
-            verified.firstName,
-            verified.lastName,
-            verified.photoUrl,
-            verified.photoUrl,
-            nowIso,
-            user.id,
-          )
+          .bind(friendlyAddress, publicKey, nowIso, nowIso, user.id)
           .run();
 
         user = await env.DB.prepare(`SELECT * FROM users WHERE id = ? LIMIT 1`)
           .bind(user.id)
           .first<DbUserRow>();
       } else {
+        isNewAccount = true;
         const userId = randomUuid();
         const memberId = await allocateNextMemberId(env.DB);
         const defaultUsername = `User${memberId}`;
-        const initialName =
-          [verified.firstName, verified.lastName].filter(Boolean).join(' ').trim() ||
-          verified.username ||
-          defaultUsername;
+        const customName = String(body.displayName || '').trim().slice(0, 40);
+        const initialName = customName || defaultUsername;
+        const accountIdentifier = `wallet:${walletNormalized}`;
 
-        // Resolve permanent referrer (startParam takes priority over client fallback)
         const candidateRefMemberId =
-          verified.referrerMemberId ??
-          (body.referralMemberId && Number.isInteger(Number(body.referralMemberId))
+          body.referralMemberId && Number.isInteger(Number(body.referralMemberId))
             ? Number(body.referralMemberId)
-            : null);
+            : null;
 
         let directReferrer: DbUserRow | null = null;
         if (candidateRefMemberId && candidateRefMemberId !== memberId) {
@@ -319,25 +317,25 @@ async function dispatchApiRequest(
             id, member_id, telegram_id, telegram_username, telegram_first_name, telegram_last_name,
             telegram_photo_url, display_name, default_username, avatar_url,
             referred_by_id, referred_by_member_id, second_upline_id, second_upline_member_id,
-            network_depth, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            network_depth, wallet_address, wallet_normalized, wallet_public_key, wallet_verified_at,
+            created_at, updated_at
+          ) VALUES (?, ?, ?, '', '', '', '', ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
           .bind(
             userId,
             memberId,
-            verified.telegramId,
-            verified.username,
-            verified.firstName,
-            verified.lastName,
-            verified.photoUrl,
-            initialName.slice(0, 40),
+            accountIdentifier,
+            initialName,
             defaultUsername,
-            verified.photoUrl,
             referredById,
             referredByMemberId,
             secondUplineId,
             secondUplineMemberId,
             networkDepth,
+            friendlyAddress,
+            walletNormalized,
+            publicKey,
+            nowIso,
             nowIso,
             nowIso,
           )
@@ -360,7 +358,6 @@ async function dispatchApiRequest(
               .run();
           }
 
-          // Increment direct_partners_count for direct referrer & total_team_count
           await env.DB.prepare(
             `UPDATE users
              SET direct_partners_count = direct_partners_count + 1,
@@ -371,18 +368,21 @@ async function dispatchApiRequest(
             .bind(nowIso, directReferrer.id)
             .run();
 
-          // Recompute exact NFT level on direct referrer if active
-          const updatedDirect = await env.DB.prepare(`SELECT direct_partners_count, duo_status FROM users WHERE id = ?`)
+          const updatedDirect = await env.DB.prepare(
+            `SELECT direct_partners_count, duo_status FROM users WHERE id = ?`,
+          )
             .bind(directReferrer.id)
             .first<{ direct_partners_count: number; duo_status: string }>();
           if (updatedDirect && updatedDirect.duo_status === 'ACTIVE') {
-            const exactLvl = Math.max(1, Math.floor(Math.sqrt(updatedDirect.direct_partners_count + 1)));
+            const exactLvl = Math.max(
+              1,
+              Math.floor(Math.sqrt(updatedDirect.direct_partners_count + 1)),
+            );
             await env.DB.prepare(`UPDATE users SET nft_level = ? WHERE id = ?`)
               .bind(exactLvl, directReferrer.id)
               .run();
           }
 
-          // Walk upstream ancestors for total_team_count (bounded 100 levels to prevent runaway)
           let ancestorId: string | null = directReferrer.referred_by_id;
           let hop = 0;
           const visited = new Set<string>([userId, directReferrer.id]);
@@ -393,7 +393,9 @@ async function dispatchApiRequest(
             )
               .bind(nowIso, ancestorId)
               .run();
-            const parent = await env.DB.prepare(`SELECT referred_by_id FROM users WHERE id = ? LIMIT 1`)
+            const parent = await env.DB.prepare(
+              `SELECT referred_by_id FROM users WHERE id = ? LIMIT 1`,
+            )
               .bind(ancestorId)
               .first<{ referred_by_id: string | null }>();
             ancestorId = parent?.referred_by_id || null;
@@ -409,11 +411,15 @@ async function dispatchApiRequest(
       if (!user) {
         return errorResponse('Failed to load or create user account.', 500);
       }
+      if (user.account_status === 'SUSPENDED') {
+        return errorResponse('Account suspended by administrator.', 403);
+      }
 
-      const session = await createSignedSessionToken(env, user.id, 'telegram_webapp');
+      const session = await createSignedSessionToken(env, user.id, 'ton_wallet');
       return jsonResponse({
         token: session.token,
         expiresAt: session.expiresAt,
+        isNewAccount,
         profile: serializeUser(user),
       });
     }
@@ -460,7 +466,7 @@ async function dispatchApiRequest(
 
     // Protected User Routes below require authenticated session
     if (!auth) {
-      return errorResponse('Authentication required. Please open ROXEN inside Telegram.', 401);
+      return errorResponse('Authentication required. Connect your TON wallet to continue.', 401);
     }
 
     if (auth.user.account_status === 'SUSPENDED') {
@@ -606,7 +612,7 @@ async function dispatchApiRequest(
           .first<{ id: string; member_id: number }>();
         if (existingOwner) {
           return errorResponse(
-            'This TON wallet is already bound to another ROXEN Telegram account.',
+            'This TON wallet is already bound to another ROXEN account.',
             409,
           );
         }
@@ -648,7 +654,6 @@ async function dispatchApiRequest(
 
     // GET /api/referrals
     if (path === '/api/referrals' && method === 'GET') {
-      const settings = await getProtocolSettings(env);
       // Fetch downstream tree up to 500 members starting from auth.user
       const allUsersRes = await env.DB.prepare(
         `SELECT * FROM users WHERE referred_by_id IS NOT NULL ORDER BY member_id ASC LIMIT 1000`,
@@ -675,19 +680,13 @@ async function dispatchApiRequest(
         }
       }
 
-      const botUsername = (settings.telegram_bot_username || env.TELEGRAM_BOT_USERNAME || '').replace(
-        /^@/,
-        '',
-      );
-      const startParam = `ref_${auth.user.member_id}`;
-      const telegramDeepLink = botUsername
-        ? `https://t.me/${botUsername}?startapp=${startParam}`
-        : `${url.origin}/?ref=${auth.user.member_id}`;
+      const appBase = (env.APP_URL || url.origin).replace(/\/+$/, '');
+      const websiteReferralLink = `${appBase}/?ref=${auth.user.member_id}`;
 
       return jsonResponse({
         members: team.map(serializeUser),
-        referralLink: telegramDeepLink,
-        webFallbackLink: `${url.origin}/?ref=${auth.user.member_id}`,
+        referralLink: websiteReferralLink,
+        webFallbackLink: websiteReferralLink,
       });
     }
 
@@ -1144,7 +1143,7 @@ async function dispatchApiRequest(
           taskId,
           auth.user.id,
           auth.user.member_id,
-          proof || 'Completed via Telegram Mini App',
+          proof || 'Completed on ROXEN Web',
           task.reward_roxen,
           nowIso,
           nowIso,

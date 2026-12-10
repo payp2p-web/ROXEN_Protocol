@@ -28,7 +28,6 @@ import {
   submitNftMiningClaimBoc,
   submitTaskCompletion,
 } from '@shared/services/userService';
-import { openExternalSafe } from '@shared/telegram';
 import {
   type AirdropCampaign,
   DuoStatus,
@@ -181,7 +180,7 @@ export function MiningView({
     setTaskFeedback(null);
     setSubmittingTaskId(task.id);
     try {
-      const proof = (proofMap[task.id] || '').trim() || 'Completed inside Telegram Mini App';
+      const proof = (proofMap[task.id] || '').trim() || 'Completed on ROXEN Web';
       await submitTaskCompletion(task.id, proof);
       setTaskFeedback({
         type: 'success',
@@ -222,7 +221,7 @@ export function MiningView({
           </h1>
           <p className="text-sm text-slate-400">
             30-Day Asia/Dhaka (UTC+6) {miningTokenName} mining cycle, on-chain reward claims, and
-            verified Mini App tasks.
+            verified Web3 tasks.
           </p>
         </div>
         {!isMiningActive && (
@@ -435,15 +434,16 @@ export function MiningView({
                     </div>
                   ) : (
                     <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-2 border-t border-cyan-400/10">
-                      {task.actionUrl && (
-                        <button
-                          type="button"
-                          onClick={() => openExternalSafe(task.actionUrl)}
-                          className="min-h-[38px] px-3.5 rounded-lg border border-cyan-400/30 text-xs font-medium text-cyan-200 hover:text-white inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+                      {task.actionUrl && /^https:\/\//i.test(task.actionUrl) && (
+                        <a
+                          href={task.actionUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="min-h-[38px] px-3.5 rounded-lg border border-cyan-400/30 text-xs font-medium text-cyan-200 hover:text-white inline-flex items-center justify-center gap-1.5 shrink-0"
                         >
                           <span>Open Link</span>
                           <ExternalLink className="w-3.5 h-3.5" />
-                        </button>
+                        </a>
                       )}
                       <input
                         type="text"

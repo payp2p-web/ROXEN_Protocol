@@ -10,10 +10,10 @@ export interface AuthContext {
 export async function createSignedSessionToken(
   env: WorkerEnv,
   userId: string,
-  authMethod: 'telegram_webapp' | 'admin_bootstrap' | 'telegram_login',
+  authMethod: 'ton_wallet' | 'admin_bootstrap' | 'admin_email' | 'admin_wallet',
   ttlSeconds = 60 * 60 * 24 * 7,
 ): Promise<{ token: string; expiresAt: string; sessionId: string }> {
-  const secret = env.SESSION_SECRET?.trim() || env.TELEGRAM_BOT_TOKEN?.trim() || '';
+  const secret = env.SESSION_SECRET?.trim() || '';
   if (!secret) {
     throw new Error('SESSION_SECRET is not configured on the server.');
   }
@@ -50,7 +50,7 @@ export async function authenticateRequest(
   if (parts.length !== 4) {
     return null;
   }
-  const secret = env.SESSION_SECRET?.trim() || env.TELEGRAM_BOT_TOKEN?.trim() || '';
+  const secret = env.SESSION_SECRET?.trim() || '';
   if (!secret) {
     return null;
   }

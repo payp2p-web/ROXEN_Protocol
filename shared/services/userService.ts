@@ -23,9 +23,10 @@ import type {
   UserProfile,
 } from '../types';
 
-export interface TelegramAuthSessionResponse {
+export interface WalletAuthSessionResponse {
   token: string;
   expiresAt: string;
+  isNewAccount?: boolean;
   profile: UserProfile;
 }
 
@@ -50,15 +51,25 @@ export async function fetchPublicPlatformData(): Promise<{
   };
 }
 
-export async function authenticateWithTelegram(params: {
-  initData: string;
+export async function authenticateWithWallet(params: {
+  rawAddress: string;
+  friendlyAddress: string;
+  publicKey: string;
+  chainId: string;
+  tonProof: TonProofPayload;
   referralMemberId?: number | null;
-}): Promise<TelegramAuthSessionResponse> {
-  const res = await apiRequest<TelegramAuthSessionResponse>('/api/auth/telegram', {
+  displayName?: string;
+}): Promise<WalletAuthSessionResponse> {
+  const res = await apiRequest<WalletAuthSessionResponse>('/api/auth/wallet/verify', {
     method: 'POST',
     body: {
-      initData: params.initData,
+      rawAddress: params.rawAddress,
+      friendlyAddress: params.friendlyAddress,
+      publicKey: params.publicKey,
+      chainId: params.chainId,
+      tonProof: params.tonProof,
       referralMemberId: params.referralMemberId ?? null,
+      displayName: params.displayName,
     },
     scope: 'public',
   });

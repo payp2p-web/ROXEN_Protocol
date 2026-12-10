@@ -259,24 +259,19 @@ export function validateImageFile(file: File): string | null {
   return null;
 }
 
-export function buildReferralUrl(userId: number, botUsername?: string | null): string {
-  const cleanBot = (botUsername || '').trim().replace(/^@/, '');
-  if (cleanBot) {
-    return `https://t.me/${cleanBot}?startapp=ref_${userId}`;
+export function buildReferralUrl(userId: number, _botUsername?: string | null): string {
+  if (typeof window === 'undefined') {
+    return `https://roxen-protocol.pages.dev/?ref=${userId}`;
   }
-  if (typeof window === 'undefined') return `https://roxen.app/?ref=${userId}`;
   return `${window.location.origin}/?ref=${userId}`;
 }
 
 export function parseReferralParam(): number | null {
   if (typeof window === 'undefined') return null;
-  const tgStart = window.Telegram?.WebApp?.initDataUnsafe?.start_param?.trim() || '';
   const params = new URLSearchParams(window.location.search);
   const candidates = [
-    tgStart,
-    params.get('tgWebAppStartParam') || '',
-    params.get('startapp') || '',
     params.get('ref') || '',
+    params.get('startapp') || '',
   ];
 
   for (const rawCandidate of candidates) {

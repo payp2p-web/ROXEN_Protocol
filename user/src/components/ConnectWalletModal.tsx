@@ -43,21 +43,6 @@ function TonkeeperIcon() {
   );
 }
 
-function TelegramWalletIcon() {
-  return (
-    <svg width="28" height="28" viewBox="0 0 32 32" fill="none" aria-hidden="true" className="shrink-0">
-      <rect width="32" height="32" rx="9" fill="#0098EA" />
-      <path
-        d="M8.5 11.5C8.5 10.4 9.4 9.5 10.5 9.5H21.5C22.6 9.5 23.5 10.4 23.5 11.5V20.5C23.5 21.6 22.6 22.5 21.5 22.5H10.5C9.4 22.5 8.5 21.6 8.5 20.5V11.5Z"
-        stroke="#FFFFFF"
-        strokeWidth="1.8"
-      />
-      <rect x="17.5" y="14" width="6" height="4" rx="1.5" fill="#FFFFFF" />
-      <circle cx="19.5" cy="16" r="1" fill="#0098EA" />
-    </svg>
-  );
-}
-
 function MyTonWalletIcon() {
   return (
     <svg width="28" height="28" viewBox="0 0 32 32" fill="none" aria-hidden="true" className="shrink-0">
@@ -158,26 +143,6 @@ export function ConnectWalletModal({
               <button
                 type="button"
                 disabled={isBusy}
-                onClick={() => void onSelectTonWallet('telegram-wallet')}
-                className="roxen-subcard-cyan w-full min-h-[54px] px-4 rounded-2xl hover:brightness-115 flex items-center justify-between gap-3 text-left transition-all active:scale-[0.99] disabled:opacity-60 cursor-pointer"
-              >
-                <span className="flex items-center gap-3.5">
-                  <TelegramWalletIcon />
-                  <span>
-                    <span className="block text-[15px] font-semibold text-white leading-tight">
-                      Wallet in Telegram
-                    </span>
-                    <span className="block text-[11px] text-cyan-200/75">Built-in TON wallet</span>
-                  </span>
-                </span>
-                {busyWallet === 'telegram-wallet' && (
-                  <Loader2 className="w-4 h-4 text-[#00F0FF] animate-spin shrink-0" />
-                )}
-              </button>
-
-              <button
-                type="button"
-                disabled={isBusy}
                 onClick={() => void onSelectTonWallet('mytonwallet')}
                 className="roxen-subcard-magenta w-full min-h-[54px] px-4 rounded-2xl hover:brightness-115 flex items-center justify-between gap-3 text-left transition-all active:scale-[0.99] disabled:opacity-60 cursor-pointer"
               >
@@ -247,9 +212,8 @@ export function ConnectWalletModal({
             </h2>
             <div className="space-y-2.5 text-xs text-indigo-100/80 leading-relaxed max-h-60 overflow-y-auto pr-1">
               <p>
-                1. Only The Open Network (TON) wallets (such as Tonkeeper, Wallet in Telegram,
-                MyTonWallet, and Tonhub) are supported via TON Connect 2.0. No gas fee or transfer
-                occurs during sign-in.
+                1. Only The Open Network (TON) wallets (such as Tonkeeper, MyTonWallet, and Tonhub)
+                are supported via TON Connect 2.0. No gas fee or transfer occurs during sign-in.
               </p>
               <p>
                 2. Every account receives a permanent sequential User ID. Referral relationships are

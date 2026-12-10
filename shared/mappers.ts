@@ -107,6 +107,8 @@ export function mapAdminRoleRow(row: DbRow): AdminRecord {
     memberId: row.member_id !== undefined ? Number(row.member_id) : undefined,
     displayName: String(row.display_name || ''),
     telegramUsername: String(row.telegram_username || ''),
+    email: row.admin_email ? String(row.admin_email) : undefined,
+    walletAddress: row.wallet_address ? String(row.wallet_address) : undefined,
     role: String(row.role || 'moderator') as AdminRole,
     grantedByUid: String(row.granted_by_user_id || ''),
     createdAt: (row.created_at as string | null) ?? null,

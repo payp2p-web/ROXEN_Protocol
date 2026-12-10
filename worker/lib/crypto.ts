@@ -119,3 +119,52 @@ export async function verifyEd25519Raw(
   msgCopy.set(message);
   return crypto.subtle.verify('Ed25519', key, sigCopy.buffer, msgCopy.buffer);
 }
+
+const PBKDF2_ITERATIONS = 100_000;
+
+export async function hashPasswordPbkdf2(
+  password: string,
+  saltHex?: string,
+): Promise<{ hash: string; salt: string }> {
+  const saltBytes = saltHex ? hexToBytes(saltHex) : hexToBytes(randomHex(16));
+  const saltCopy = new Uint8Array(saltBytes.byteLength);
+  saltCopy.set(saltBytes);
+
+  const keyMaterial = await crypto.subtle.importKey(
+    'raw',
+    encoder.encode(password),
+    'PBKDF2',
+    false,
+    ['deriveBits'],
+  );
+  const derivedBits = await crypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      hash: 'SHA-256',
+      salt: saltCopy.buffer,
+      iterations: PBKDF2_ITERATIONS,
+    },
+    keyMaterial,
+    256,
+  );
+
+  return {
+    hash: bytesToHex(new Uint8Array(derivedBits)),
+    salt: bytesToHex(saltCopy),
+  };
+}
+
+export async function verifyPasswordPbkdf2(
+  password: string,
+  storedHashHex: string,
+  saltHex: string,
+): Promise<boolean> {
+  if (!password || !storedHashHex || !saltHex) return false;
+  try {
+    const derived = await hashPasswordPbkdf2(password, saltHex);
+    return timingSafeEqual(derived.hash, storedHashHex);
+  } catch {
+    return false;
+  }
+}
+

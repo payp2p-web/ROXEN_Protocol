@@ -14,8 +14,9 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { connectTonWalletForLogin, disconnectTonWallet } from '@shared/blockchain';
 import { RoxenMark } from '@shared/components/RoxenMark';
-import { formatTimestamp } from '@shared/domain';
+import { formatTimestamp, shortenAddress } from '@shared/domain';
 import {
   type AdminMiningDashboardData,
   bootstrapSuperAdmin,
@@ -31,11 +32,10 @@ import {
   fetchAllTasksAdmin,
   fetchAllTransactionsAdmin,
   fetchAllUsersAdmin,
-  loginAdminWithBotCode,
-  loginAdminWithTelegramInitData,
+  loginAdminWithEmail,
+  loginAdminWithWallet,
   logoutAdminSession,
 } from '@shared/services/adminService';
-import { getTelegramInitData, initTelegramMiniApp } from '@shared/telegram';
 import {
   type AdminRecord,
   AdminRole,
@@ -88,7 +88,7 @@ export function AdminApp() {
   const [authorizedRole, setAuthorizedRole] = useState<AdminRole | null>(null);
   const [accessDenied, setAccessDenied] = useState(false);
   const [bootstrapAvailable, setBootstrapAvailable] = useState(false);
-  const [botUsername, setBotUsername] = useState('');
+  const [bootstrapSecretRequired, setBootstrapSecretRequired] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
@@ -111,10 +111,7 @@ export function AdminApp() {
   const [campaigns, setCampaigns] = useState<AirdropCampaign[]>([]);
   const [rewardPeriods, setRewardPeriods] = useState<RewardPeriod[]>([]);
 
-  const telegramInitData = getTelegramInitData();
-
   useEffect(() => {
-    initTelegramMiniApp();
     let mounted = true;
 
     async function bootstrapAuth() {
@@ -123,35 +120,18 @@ export function AdminApp() {
           fetchAdminBootstrapStatus().catch(() => ({
             bootstrapAvailable: false,
             locked: true,
-            botUsername: '',
+            bootstrapSecretRequired: false,
           })),
           checkCurrentAdminSession(),
         ]);
 
         if (!mounted) return;
         setBootstrapAvailable(boot.bootstrapAvailable);
-        setBotUsername(boot.botUsername);
+        setBootstrapSecretRequired(boot.bootstrapSecretRequired);
 
         if (existingSession) {
           setAdminUser(existingSession.user);
           setAuthorizedRole(existingSession.role);
-          setAuthReady(true);
-          return;
-        }
-
-        const initData = getTelegramInitData();
-        if (initData) {
-          try {
-            const tgSession = await loginAdminWithTelegramInitData(initData);
-            if (!mounted) return;
-            setAdminUser(tgSession.user);
-            setAuthorizedRole(tgSession.role);
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : '';
-            if (msg.toLowerCase().includes('not registered') || msg.toLowerCase().includes('authorized')) {
-              setAccessDenied(true);
-            }
-          }
         }
       } finally {
         if (mounted) setAuthReady(true);
@@ -228,53 +208,59 @@ export function AdminApp() {
     return () => window.clearInterval(timer);
   }, [authorizedRole, duos, loadAdminData]);
 
-  const handleTelegramSignIn = async () => {
+  const handleEmailSignIn = async (email: string, password: string) => {
     setAuthError(null);
     setAccessDenied(false);
     setAuthBusy(true);
     try {
-      const initData = getTelegramInitData();
-      if (!initData) {
-        throw new Error('Open this Admin Console inside Telegram Mini App or use a Bot Code.');
-      }
-      const res = await loginAdminWithTelegramInitData(initData);
+      const res = await loginAdminWithEmail({ email, password });
       setAdminUser(res.user);
       setAuthorizedRole(res.role);
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Unable to authenticate via Telegram.');
+      setAuthError(err instanceof Error ? err.message : 'Invalid administrator email or password.');
     } finally {
       setAuthBusy(false);
     }
   };
 
-  const handleBotCodeSignIn = async (telegramId: string, code: string) => {
+  const handleWalletSignIn = async () => {
     setAuthError(null);
     setAccessDenied(false);
     setAuthBusy(true);
     try {
-      const res = await loginAdminWithBotCode({ telegramId, code });
+      const conn = await connectTonWalletForLogin('all', platformConfig?.walletConnectProjectId);
+      const res = await loginAdminWithWallet({
+        rawAddress: conn.rawAddress,
+        friendlyAddress: conn.address,
+        publicKey: conn.publicKey,
+        chainId: conn.chainId,
+        tonProof: conn.tonProof,
+      });
       setAdminUser(res.user);
       setAuthorizedRole(res.role);
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Invalid or expired Telegram Bot code.');
+      const msg = err instanceof Error ? err.message : 'Unable to sign in with TON wallet.';
+      if (msg.toLowerCase().includes('not registered') || msg.toLowerCase().includes('authorized admin role')) {
+        setAccessDenied(true);
+      } else {
+        setAuthError(msg);
+      }
     } finally {
       setAuthBusy(false);
     }
   };
 
   const handleBootstrapSuperAdmin = async (params: {
-    bootstrapSecret: string;
-    telegramId?: string;
+    email: string;
+    password: string;
     displayName?: string;
+    bootstrapSecret?: string;
   }) => {
     setAuthError(null);
     setAccessDenied(false);
     setAuthBusy(true);
     try {
-      const res = await bootstrapSuperAdmin({
-        ...params,
-        initData: getTelegramInitData() || undefined,
-      });
+      const res = await bootstrapSuperAdmin(params);
       setBootstrapAvailable(false);
       setAdminUser(res.user);
       setAuthorizedRole(res.role);
@@ -287,6 +273,7 @@ export function AdminApp() {
 
   const handleSignOut = async () => {
     await logoutAdminSession();
+    await disconnectTonWallet();
     setAdminUser(null);
     setAuthorizedRole(null);
     setAccessDenied(false);
@@ -306,14 +293,13 @@ export function AdminApp() {
     return (
       <AdminLoginScreen
         bootstrapAvailable={bootstrapAvailable}
-        hasTelegramInitData={Boolean(telegramInitData)}
+        bootstrapSecretRequired={bootstrapSecretRequired}
         accessDenied={accessDenied}
         busy={authBusy}
         error={authError}
         logoUrl={platformConfig?.logoUrl}
-        botUsername={botUsername}
-        onTelegramSignIn={handleTelegramSignIn}
-        onBotCodeSignIn={handleBotCodeSignIn}
+        onEmailSignIn={handleEmailSignIn}
+        onWalletSignIn={handleWalletSignIn}
         onBootstrapSuperAdmin={handleBootstrapSuperAdmin}
         onSignOut={handleSignOut}
       />
@@ -366,9 +352,11 @@ export function AdminApp() {
             <p className="text-xs font-medium text-white truncate">
               {adminUser.displayName} · #{adminUser.userId}
             </p>
-            <p className="text-[11px] font-mono text-slate-400 truncate">
-              TG {adminUser.telegramId}
-            </p>
+            {adminUser.walletAddress && (
+              <p className="text-[11px] font-mono text-slate-400 truncate">
+                {shortenAddress(adminUser.walletAddress)}
+              </p>
+            )}
             <p className="text-[11px] font-mono inline-flex items-center gap-1.5 text-[#00F0FF]">
               {authorizedRole === AdminRole.SUPER_ADMIN && (
                 <Crown className="w-3.5 h-3.5 text-[#FFD43B] fill-[#FFD43B] shrink-0" />

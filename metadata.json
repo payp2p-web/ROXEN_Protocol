@@ -1,6 +1,6 @@
 {
   "name": "ROXEN",
-  "description": "Mobile-first TON & Telegram Mini App referral, NFT mining, DUO activation, and task reward platform powered by Cloudflare Workers and D1.",
+  "description": "Web3 TON referral, NFT mining, DUO activation, and task reward website powered by Cloudflare Workers and D1.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

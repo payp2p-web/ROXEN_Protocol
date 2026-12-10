@@ -6,7 +6,6 @@ import {
   ExternalLink,
   LogOut,
   Save,
-  Send,
   Wallet,
   X,
 } from 'lucide-react';
@@ -28,7 +27,6 @@ import {
   compressAvatarFileToDataUrl,
   updateUserProfile,
 } from '@shared/services/userService';
-import { openExternalSafe } from '@shared/telegram';
 import {
   type PlatformConfig,
   type TransactionRecord,
@@ -72,7 +70,6 @@ export function ProfileView({
 
   const gramSymbol = getRewardTokenSymbol(platformConfig);
   const miningSymbol = platformConfig?.miningTokenSymbol?.trim() || 'ROXEN';
-  const telegramUrl = platformConfig?.telegramUrl?.trim() || '';
 
   const filteredTx = useMemo(() => {
     if (txFilter === 'ALL') return transactions;
@@ -116,7 +113,7 @@ export function ProfileView({
       setEditingName(false);
       setFeedback({
         type: 'success',
-        text: `Display name updated to "${trimmed}". Telegram ID and Member ID remain unchanged.`,
+        text: `Display name updated to "${trimmed}". Member ID remains unchanged.`,
       });
       await onRefresh();
     } catch (err) {
@@ -339,20 +336,20 @@ export function ProfileView({
                 </p>
               </div>
               <div>
-                <p className="text-slate-400">Telegram ID (Read-Only)</p>
-                <p className="font-mono tabular-nums text-sm text-cyan-200 mt-0.5">
-                  {profile.telegramId}
+                <p className="text-slate-400">Web3 Authentication</p>
+                <p className="font-mono text-sm text-cyan-200 mt-0.5">
+                  TON Connect Proof
                 </p>
               </div>
               <div>
-                <p className="text-slate-400">Telegram Handle</p>
+                <p className="text-slate-400">Member Since</p>
                 <p className="text-sm text-slate-200 truncate mt-0.5">
-                  {profile.telegramUsername ? `@${profile.telegramUsername}` : 'Verified TG Account'}
+                  {formatTimestamp(profile.createdAt)}
                 </p>
               </div>
             </div>
             <p className="text-xs text-slate-500">
-              Custom display name &amp; avatar are saved separately from your verified Telegram
+              Custom display name &amp; avatar are saved separately from your verified TON wallet
               identity.
             </p>
           </div>
@@ -392,8 +389,8 @@ export function ProfileView({
             <div className="space-y-2">
               <p className="text-sm text-slate-300">No TON wallet bound to your account.</p>
               <p className="text-xs text-slate-400 leading-relaxed">
-                Bind your unique TON wallet (Tonkeeper, Wallet in Telegram, MyTonWallet, or Tonhub)
-                via TON Connect to activate DUO and claim rewards.
+                Bind your unique TON wallet (Tonkeeper, MyTonWallet, or Tonhub) via TON Connect to
+                activate DUO and claim rewards.
               </p>
             </div>
           )}
@@ -427,7 +424,7 @@ export function ProfileView({
               </span>
             </div>
             <p className="text-xs sm:text-sm text-indigo-100/80 leading-relaxed">
-              Whenever a member joins via your Telegram referral link and completes a verified{' '}
+              Whenever a member joins via your referral link and completes a verified{' '}
               {DUO_ACTIVATION_PRICE} {gramSymbol} DUO activation, referral shares are tracked and
               routed per protocol split rules (active DUO required).
             </p>
@@ -452,43 +449,6 @@ export function ProfileView({
             {GRAM_ACTIVATION_SPLIT.adminRewardPool} {gramSymbol}
           </p>
         </div>
-      </section>
-
-      {/* Join Our TG Community */}
-      <section className="roxen-glass rounded-2xl p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div className="flex items-center gap-4">
-          <div className="w-12 h-12 rounded-xl bg-sky-500/15 border border-sky-400/25 flex items-center justify-center text-sky-400 shrink-0">
-            <Send className="w-5 h-5" />
-          </div>
-          <div>
-            <h2 className="font-display text-lg font-semibold text-white">
-              Join Our TG Community
-            </h2>
-            <p className="text-xs sm:text-sm text-slate-400">
-              {telegramUrl
-                ? 'Connect with official ROXEN announcements and community updates on Telegram.'
-                : 'Official Telegram channel URL has not yet been configured by Admin.'}
-            </p>
-          </div>
-        </div>
-        {telegramUrl ? (
-          <button
-            type="button"
-            onClick={() => openExternalSafe(telegramUrl)}
-            className="roxen-primary-btn min-h-[44px] px-5 py-2.5 rounded-xl text-sm font-semibold text-white inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <span>Join Community</span>
-            <ExternalLink className="w-4 h-4" />
-          </button>
-        ) : (
-          <button
-            type="button"
-            disabled
-            className="min-h-[44px] px-5 py-2.5 rounded-xl border border-cyan-400/20 text-sm font-medium text-slate-500 whitespace-nowrap shrink-0 cursor-not-allowed"
-          >
-            Join Community
-          </button>
-        )}
       </section>
 
       {/* Complete Transaction History */}

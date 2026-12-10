@@ -17,13 +17,12 @@ async function startServer() {
 
   const workerEnv: WorkerEnv = {
     DB: d1,
-    TELEGRAM_BOT_TOKEN: process.env.TELEGRAM_BOT_TOKEN,
     SESSION_SECRET: process.env.SESSION_SECRET || 'local-dev-session-secret-change-in-prod',
     ADMIN_BOOTSTRAP_SECRET: process.env.ADMIN_BOOTSTRAP_SECRET,
     TON_API_KEY: process.env.TON_API_KEY,
-    TELEGRAM_WEBHOOK_SECRET: process.env.TELEGRAM_WEBHOOK_SECRET,
-    TELEGRAM_BOT_USERNAME: process.env.TELEGRAM_BOT_USERNAME,
     APP_URL: process.env.APP_URL,
+    ADMIN_URL: process.env.ADMIN_URL,
+    ALLOWED_ORIGINS: process.env.ALLOWED_ORIGINS,
   };
 
   // Delegate all /api/* traffic to the exact Cloudflare Worker handler

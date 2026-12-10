@@ -97,6 +97,8 @@ export interface AdminRecord {
   memberId?: number;
   displayName?: string;
   telegramUsername?: string;
+  email?: string;
+  walletAddress?: string;
   role: AdminRole;
   grantedByUid: string;
   createdAt: IsoTimestamp;

@@ -3,11 +3,11 @@ import {
   AlertCircle,
   Loader2,
   Menu,
-  RefreshCw,
-  Send,
   UserPlus,
+  Wallet,
   X,
 } from 'lucide-react';
+import type { TonWalletOption } from '@shared/blockchain';
 import { RoxenMark } from '@shared/components/RoxenMark';
 import {
   DUO_ACTIVATION_PRICE,
@@ -16,25 +16,27 @@ import {
   parseReferralParam,
 } from '@shared/domain';
 import { lookupReferralByUserId } from '@shared/services/userService';
-import { openExternalSafe } from '@shared/telegram';
 import type { PlatformConfig, ReferralCodeDoc } from '@shared/types';
+import { ConnectWalletModal } from './ConnectWalletModal';
 
 interface AuthScreenProps {
   platformConfig: PlatformConfig | null;
-  hasTelegramInitData: boolean;
-  authBusy: boolean;
+  walletModalOpen: boolean;
+  busyWallet: TonWalletOption | null;
   error: string | null;
-  onClearError: () => void;
-  onRetryTelegramAuth: () => Promise<void>;
+  onOpenWalletModal: () => void;
+  onCloseWalletModal: () => void;
+  onSelectTonWallet: (wallet: TonWalletOption) => Promise<void>;
 }
 
 export function AuthScreen({
   platformConfig,
-  hasTelegramInitData,
-  authBusy,
+  walletModalOpen,
+  busyWallet,
   error,
-  onClearError,
-  onRetryTelegramAuth,
+  onOpenWalletModal,
+  onCloseWalletModal,
+  onSelectTonWallet,
 }: AuthScreenProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [refId] = useState<number | null>(() => parseReferralParam());
@@ -43,12 +45,7 @@ export function AuthScreen({
   const brandName = platformConfig?.platformName || 'ROXEN';
   const gramSymbol = getRewardTokenSymbol(platformConfig);
   const miningSymbol = platformConfig?.miningTokenSymbol?.trim() || 'ROXEN';
-  const botUsername = (platformConfig?.telegramBotUsername || '').trim().replace(/^@/, '');
-  const telegramBotLaunchUrl = botUsername
-    ? refId
-      ? `https://t.me/${botUsername}?startapp=ref_${refId}`
-      : `https://t.me/${botUsername}`
-    : platformConfig?.telegramUrl?.trim() || '';
+  const authBusy = busyWallet !== null;
 
   useEffect(() => {
     if (!refId) return;
@@ -72,16 +69,8 @@ export function AuthScreen({
   };
 
   const handlePrimaryAction = () => {
-    onClearError();
-    if (hasTelegramInitData) {
-      void onRetryTelegramAuth();
-      return;
-    }
-    if (telegramBotLaunchUrl) {
-      openExternalSafe(telegramBotLaunchUrl);
-      return;
-    }
-    scrollToOverview();
+    setMenuOpen(false);
+    onOpenWalletModal();
   };
 
   return (
@@ -125,8 +114,8 @@ export function AuthScreen({
               disabled={authBusy}
               className="hidden md:inline-flex roxen-btn-cyan min-h-[38px] px-4 rounded-full text-xs font-semibold text-white items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
             >
-              <Send className="w-3.5 h-3.5" />
-              <span>{hasTelegramInitData ? 'Sign In via Telegram' : 'Open in Telegram'}</span>
+              <Wallet className="w-3.5 h-3.5" />
+              <span>{authBusy ? 'Connecting...' : 'Connect TON Wallet'}</span>
             </button>
             <button
               type="button"
@@ -169,7 +158,7 @@ export function AuthScreen({
             onClick={handlePrimaryAction}
             className="roxen-btn-cyan w-full min-h-[44px] mt-2 rounded-full text-sm font-semibold text-white cursor-pointer"
           >
-            {hasTelegramInitData ? 'Sign In via Telegram' : 'Open in Telegram'}
+            Connect TON Wallet
           </button>
         </div>
       )}
@@ -178,7 +167,7 @@ export function AuthScreen({
       <main className="flex-1 flex flex-col items-center px-5 sm:px-8 pt-14 sm:pt-24 pb-20">
         <section className="w-full max-w-2xl mx-auto text-center space-y-7">
           <div className="roxen-level-badge inline-flex items-center justify-center px-5 py-2 rounded-full text-xs sm:text-sm font-medium text-white">
-            <span>{brandName} on TON · Telegram Mini App &amp; Referral Mining</span>
+            <span>{brandName} on TON · Web3 Referral &amp; NFT Mining</span>
           </div>
 
           <h1 className="font-display text-[36px] sm:text-[54px] lg:text-[62px] font-bold tracking-tight leading-[1.12] text-white drop-shadow-[0_4px_24px_rgba(0,212,255,0.22)]">
@@ -190,9 +179,9 @@ export function AuthScreen({
           </h1>
 
           <p className="text-[15px] sm:text-base text-indigo-100/80 leading-relaxed max-w-xl mx-auto">
-            {brandName} combines official Telegram Mini App identity, DUO activation on TON,
+            {brandName} combines cryptographic TON Connect sign-in, DUO activation on TON,
             30-day NFT Mining ({miningSymbol}), and automated {gramSymbol} referral distributions in
-            one unified dashboard.
+            one unified Web3 dashboard.
           </p>
 
           {refId && (
@@ -205,24 +194,13 @@ export function AuthScreen({
             </div>
           )}
 
-          {error && (
+          {error && !walletModalOpen && (
             <div className="max-w-lg mx-auto rounded-2xl border border-rose-400/40 bg-rose-950/45 p-4 text-xs sm:text-sm text-rose-100 text-left flex items-start gap-3">
               <AlertCircle className="w-5 h-5 text-rose-300 shrink-0 mt-0.5" />
               <div className="space-y-1">
-                <p className="font-semibold text-white">Telegram Mini App Verification</p>
+                <p className="font-semibold text-white">TON Wallet Verification</p>
                 <p className="text-rose-100/90 leading-relaxed">{error}</p>
               </div>
-            </div>
-          )}
-
-          {!hasTelegramInitData && (
-            <div className="max-w-lg mx-auto rounded-2xl border border-cyan-400/30 bg-[#070C33]/85 p-4 text-xs sm:text-sm text-cyan-100 leading-relaxed">
-              <p className="font-semibold text-white mb-1">Open inside Telegram to access your account</p>
-              <p className="text-indigo-200/85">
-                ROXEN uses official Telegram WebApp cryptographic authentication (1 Telegram ID = 1
-                permanent account). Launch the Mini App directly from the ROXEN Telegram Bot
-                {botUsername ? ` (@${botUsername})` : ''}.
-              </p>
             </div>
           )}
 
@@ -237,17 +215,12 @@ export function AuthScreen({
               {authBusy ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Verifying...</span>
-                </>
-              ) : hasTelegramInitData ? (
-                <>
-                  <RefreshCw className="w-4 h-4" />
-                  <span>Retry Telegram Login</span>
+                  <span>Verifying Wallet...</span>
                 </>
               ) : (
                 <>
-                  <Send className="w-4 h-4" />
-                  <span>Open Telegram Mini App</span>
+                  <Wallet className="w-4 h-4" />
+                  <span>Connect TON Wallet</span>
                 </>
               )}
             </button>
@@ -314,11 +287,11 @@ export function AuthScreen({
             <div className="space-y-1.5">
               <p className="text-xs font-mono text-sky-300">01.</p>
               <h3 className="font-display text-base font-semibold text-white">
-                Automatic Telegram Identity
+                TON Wallet Web3 Identity
               </h3>
               <p className="text-xs text-slate-400 leading-relaxed">
-                Open {brandName} inside Telegram to receive a permanent sequential Member ID (1, 2,
-                3...) linked securely to your Telegram numeric ID and TON wallet.
+                Sign in securely on the web using Tonkeeper, MyTonWallet, or any TON Connect
+                wallet to receive a permanent sequential Member ID (1, 2, 3...).
               </p>
             </div>
             <div className="space-y-1.5">
@@ -347,7 +320,7 @@ export function AuthScreen({
       </main>
 
       <footer className="py-6 px-6 text-center text-xs text-indigo-200/60 border-t border-cyan-400/15 flex items-center justify-center gap-3">
-        <span>{brandName} · Telegram Mini App</span>
+        <span>{brandName} · Web3 TON Protocol</span>
         {import.meta.env.VITE_STANDALONE_USER !== 'true' && (
           <>
             <span aria-hidden="true">·</span>
@@ -360,6 +333,15 @@ export function AuthScreen({
           </>
         )}
       </footer>
+
+      <ConnectWalletModal
+        open={walletModalOpen}
+        busyWallet={busyWallet}
+        error={error}
+        platformConfig={platformConfig}
+        onClose={onCloseWalletModal}
+        onSelectTonWallet={onSelectTonWallet}
+      />
     </div>
   );
 }

@@ -4,6 +4,7 @@ import {
   DEFAULT_EMPTY_PLATFORM_CONFIG,
   DUO_ACTIVATION_PRICE,
   getRewardTokenSymbol,
+  shortenAddress,
 } from '@shared/domain';
 import {
   encodePlatformLogoFile,
@@ -41,8 +42,10 @@ export function AdminSettingsView({
   const [saving, setSaving] = useState(false);
   const [uploadingLogo, setUploadingLogo] = useState(false);
 
-  const [adminLookupType, setAdminLookupType] = useState<'telegramId' | 'memberId'>('telegramId');
+  const [adminLookupType, setAdminLookupType] = useState<'email' | 'memberId' | 'walletAddress'>('email');
   const [adminLookupValue, setAdminLookupValue] = useState('');
+  const [newAdminPassword, setNewAdminPassword] = useState('');
+  const [newAdminDisplayName, setNewAdminDisplayName] = useState('');
   const [newAdminRole, setNewAdminRole] = useState<AdminRole>(AdminRole.MODERATOR);
   const [roleBusy, setRoleBusy] = useState(false);
 
@@ -78,8 +81,8 @@ export function AdminSettingsView({
         {
           platformName: form.platformName || 'ROXEN',
           logoUrl: form.logoUrl || '',
-          telegramUrl: form.telegramUrl || '',
-          telegramBotUsername: form.telegramBotUsername || '',
+          telegramUrl: '',
+          telegramBotUsername: '',
           networkName: tonNetwork === 'testnet' ? 'TON Testnet' : 'TON Mainnet',
           tonNetwork,
           chainId,
@@ -110,7 +113,7 @@ export function AdminSettingsView({
           miningTokenSupply: form.miningTokenSupply || '',
           miningTokenNetwork: form.miningTokenNetwork || '',
         },
-        'Updated TON protocol wallet, DUO contract, Jetton masters, and Telegram branding.',
+        'Updated TON protocol wallet, DUO contract, Jetton masters, and website branding.',
       );
       setFeedback({ type: 'success', text: 'Protocol settings saved to Cloudflare D1 and audited.' });
       await onRefresh();
@@ -155,11 +158,19 @@ export function AdminSettingsView({
     setRoleBusy(true);
     try {
       await grantAdminRole({
-        telegramId: adminLookupType === 'telegramId' ? cleaned : undefined,
+        email: adminLookupType === 'email' ? cleaned : undefined,
+        password: adminLookupType === 'email' && newAdminPassword ? newAdminPassword : undefined,
+        displayName:
+          adminLookupType === 'email' && newAdminDisplayName.trim()
+            ? newAdminDisplayName.trim()
+            : undefined,
         memberId: adminLookupType === 'memberId' ? Number(cleaned) : undefined,
+        walletAddress: adminLookupType === 'walletAddress' ? cleaned : undefined,
         role: newAdminRole,
       });
       setAdminLookupValue('');
+      setNewAdminPassword('');
+      setNewAdminDisplayName('');
       setFeedback({ type: 'success', text: `Granted ${newAdminRole} role and recorded audit log.` });
       await onRefresh();
     } catch (err) {
@@ -180,7 +191,7 @@ export function AdminSettingsView({
       await revokeAdminRole(rec.uid);
       setFeedback({
         type: 'success',
-        text: `Revoked Admin access for TG:${rec.telegramId}.`,
+        text: `Revoked Admin access for ${rec.email || rec.displayName || `Member #${rec.memberId}`}.`,
       });
       await onRefresh();
     } catch (err) {
@@ -206,7 +217,7 @@ export function AdminSettingsView({
         </h1>
         <p className="text-sm text-slate-400">
           Dynamic TON network configuration stored in Cloudflare D1. All on-chain wallets,
-          Jetton masters, and Telegram links can be updated live without redeploying.
+          Jetton masters, and branding settings can be updated live without redeploying.
         </p>
       </div>
 
@@ -232,12 +243,12 @@ export function AdminSettingsView({
       )}
 
       <form onSubmit={(e) => void handleSave(e)} className="space-y-6">
-        {/* Branding & Telegram */}
+        {/* Platform Branding */}
         <section className="roxen-glass rounded-2xl p-6 space-y-4">
           <h2 className="font-display text-lg font-semibold text-white">
-            Platform Branding &amp; Telegram Mini App
+            Platform Branding
           </h2>
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div>
               <label className="block text-xs text-slate-300 mb-1">Platform Brand Name</label>
               <input
@@ -248,33 +259,7 @@ export function AdminSettingsView({
                 className={inputClass}
               />
             </div>
-            <div>
-              <label className="block text-xs text-slate-300 mb-1">
-                Telegram Bot Username (for referral links)
-              </label>
-              <input
-                type="text"
-                disabled={!isSuperAdmin}
-                value={form.telegramBotUsername || ''}
-                onChange={(e) => setForm({ ...form, telegramBotUsername: e.target.value })}
-                placeholder="RoxenOfficialBot"
-                className={`${inputClass} font-mono`}
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-slate-300 mb-1">
-                Official Telegram Community URL
-              </label>
-              <input
-                type="url"
-                disabled={!isSuperAdmin}
-                value={form.telegramUrl || ''}
-                onChange={(e) => setForm({ ...form, telegramUrl: e.target.value })}
-                placeholder="https://t.me/your_official_channel"
-                className={inputClass}
-              />
-            </div>
-            <div className="md:col-span-2 lg:col-span-3">
+            <div className="md:col-span-2">
               <label className="block text-xs text-slate-300 mb-1">Logo Image URL or Upload</label>
               <div className="flex flex-col sm:flex-row gap-2.5">
                 <input
@@ -578,51 +563,80 @@ export function AdminSettingsView({
         <div>
           <h2 className="font-display text-lg font-semibold text-white">Authorized Admin Roles</h2>
           <p className="text-xs text-slate-400">
-            Target users must open ROXEN in Telegram first so their Member ID and Telegram ID exist
-            in Cloudflare D1.
+            Grant role access by creating an Email &amp; Password administrator or promoting an
+            existing Member ID or connected TON wallet address.
           </p>
         </div>
 
         {isSuperAdmin && (
-          <form
-            onSubmit={(e) => void handleGrantAdmin(e)}
-            className="grid grid-cols-1 md:grid-cols-12 gap-3"
-          >
-            <select
-              value={adminLookupType}
-              onChange={(e) => setAdminLookupType(e.target.value as 'telegramId' | 'memberId')}
-              className={`${inputClass} md:col-span-3`}
-            >
-              <option value="telegramId">By Telegram ID</option>
-              <option value="memberId">By Member ID (#)</option>
-            </select>
-            <input
-              type="text"
-              inputMode="numeric"
-              required
-              value={adminLookupValue}
-              onChange={(e) => setAdminLookupValue(e.target.value)}
-              placeholder={adminLookupType === 'telegramId' ? 'Telegram numeric ID' : 'Member ID'}
-              className={`${inputClass} md:col-span-4 font-mono`}
-            />
-            <select
-              value={newAdminRole}
-              onChange={(e) => setNewAdminRole(e.target.value as AdminRole)}
-              className={`${inputClass} md:col-span-3`}
-            >
-              <option value={AdminRole.SUPER_ADMIN}>super_admin</option>
-              <option value={AdminRole.FINANCE_ADMIN}>finance_admin</option>
-              <option value={AdminRole.MODERATOR}>moderator</option>
-              <option value={AdminRole.AUDITOR}>auditor</option>
-            </select>
-            <button
-              type="submit"
-              disabled={roleBusy}
-              className="md:col-span-2 min-h-[42px] px-4 rounded-xl roxen-btn-magenta text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer"
-            >
-              <ShieldPlus className="w-4 h-4" />
-              Grant
-            </button>
+          <form onSubmit={(e) => void handleGrantAdmin(e)} className="space-y-3">
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+              <select
+                value={adminLookupType}
+                onChange={(e) => {
+                  setAdminLookupType(e.target.value as 'email' | 'memberId' | 'walletAddress');
+                  setAdminLookupValue('');
+                }}
+                className={`${inputClass} md:col-span-3`}
+              >
+                <option value="email">By Email &amp; Password</option>
+                <option value="memberId">By Member ID (#)</option>
+                <option value="walletAddress">By TON Wallet</option>
+              </select>
+              <input
+                type={adminLookupType === 'email' ? 'email' : 'text'}
+                inputMode={adminLookupType === 'memberId' ? 'numeric' : 'text'}
+                required
+                value={adminLookupValue}
+                onChange={(e) => setAdminLookupValue(e.target.value)}
+                placeholder={
+                  adminLookupType === 'email'
+                    ? 'admin@roxen-protocol.pages.dev'
+                    : adminLookupType === 'memberId'
+                      ? 'Member ID (e.g. 1)'
+                      : 'TON Wallet Address (UQ... / EQ...)'
+                }
+                className={`${inputClass} md:col-span-4 ${adminLookupType !== 'email' ? 'font-mono' : ''}`}
+              />
+              <select
+                value={newAdminRole}
+                onChange={(e) => setNewAdminRole(e.target.value as AdminRole)}
+                className={`${inputClass} md:col-span-3`}
+              >
+                <option value={AdminRole.SUPER_ADMIN}>super_admin</option>
+                <option value={AdminRole.FINANCE_ADMIN}>finance_admin</option>
+                <option value={AdminRole.MODERATOR}>moderator</option>
+                <option value={AdminRole.AUDITOR}>auditor</option>
+              </select>
+              <button
+                type="submit"
+                disabled={roleBusy}
+                className="md:col-span-2 min-h-[42px] px-4 rounded-xl roxen-btn-magenta text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <ShieldPlus className="w-4 h-4" />
+                Grant
+              </button>
+            </div>
+
+            {adminLookupType === 'email' && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <input
+                  type="password"
+                  minLength={8}
+                  value={newAdminPassword}
+                  onChange={(e) => setNewAdminPassword(e.target.value)}
+                  placeholder="Password (min 8 chars for new admin or password reset)"
+                  className={inputClass}
+                />
+                <input
+                  type="text"
+                  value={newAdminDisplayName}
+                  onChange={(e) => setNewAdminDisplayName(e.target.value)}
+                  placeholder="Display Name (optional)"
+                  className={inputClass}
+                />
+              </div>
+            )}
           </form>
         )}
 
@@ -636,14 +650,13 @@ export function AdminSettingsView({
                     {rec.memberId ? (
                       <span className="font-mono text-xs text-cyan-300">#{rec.memberId}</span>
                     ) : null}{' '}
-                    {rec.telegramUsername ? (
-                      <span className="font-mono text-xs text-slate-400">
-                        @{rec.telegramUsername}
-                      </span>
+                    {rec.email ? (
+                      <span className="font-mono text-xs text-slate-300">· {rec.email}</span>
                     ) : null}
                   </p>
                   <p className="text-xs font-mono text-slate-400">
-                    {rec.role} · TG ID {rec.telegramId}
+                    {rec.role}
+                    {rec.walletAddress ? ` · ${shortenAddress(rec.walletAddress)}` : ''}
                   </p>
                 </div>
                 {isSuperAdmin && rec.uid !== actor.uid && (
@@ -652,7 +665,7 @@ export function AdminSettingsView({
                     disabled={roleBusy}
                     onClick={() => void handleRevokeAdmin(rec)}
                     className="p-2 rounded-lg text-rose-300 hover:bg-rose-500/15 cursor-pointer"
-                    aria-label={`Revoke admin ${rec.telegramId}`}
+                    aria-label={`Revoke admin ${rec.email || rec.displayName || rec.uid}`}
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>

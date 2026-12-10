@@ -411,7 +411,6 @@ export function HomeView({
               </button>
               <span className="text-[11px] font-mono tabular-nums text-cyan-200/80">
                 ID {profile.userId}
-                {profile.telegramUsername ? ` · @${profile.telegramUsername}` : ''}
               </span>
             </div>
 
@@ -570,7 +569,7 @@ export function HomeView({
           </div>
         </div>
 
-        {/* Telegram Mini App Referral Link Pill Bar */}
+        {/* Website Referral Link Pill Bar */}
         <div className="flex items-center gap-2.5">
           <div className="flex-1 min-w-0 flex items-center gap-2.5 bg-[#050824]/90 border border-cyan-400/25 rounded-full px-3.5 py-2.5">
             <Link2 className="w-4 h-4 text-cyan-300 shrink-0" />

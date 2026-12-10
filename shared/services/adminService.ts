@@ -27,6 +27,7 @@ import type {
   RewardPoolConfig,
   TaskItem,
   TaskSubmissionItem,
+  TonProofPayload,
   TransactionRecord,
   UserProfile,
 } from '../types';
@@ -101,16 +102,16 @@ export interface AdminMiningDashboardData {
 export async function fetchAdminBootstrapStatus(): Promise<{
   bootstrapAvailable: boolean;
   locked: boolean;
-  botUsername: string;
+  bootstrapSecretRequired: boolean;
 }> {
   return apiRequest('/api/admin/bootstrap-status', { method: 'GET', scope: 'public' });
 }
 
 export async function bootstrapSuperAdmin(params: {
-  bootstrapSecret: string;
-  telegramId?: string;
-  initData?: string;
+  email: string;
+  password: string;
   displayName?: string;
+  bootstrapSecret?: string;
 }): Promise<AdminSessionPayload> {
   const res = await apiRequest<AdminSessionPayload>('/api/admin/bootstrap', {
     method: 'POST',
@@ -121,23 +122,27 @@ export async function bootstrapSuperAdmin(params: {
   return res;
 }
 
-export async function loginAdminWithTelegramInitData(
-  initData: string,
-): Promise<AdminSessionPayload> {
-  const res = await apiRequest<AdminSessionPayload>('/api/admin/auth/telegram', {
+export async function loginAdminWithEmail(params: {
+  email: string;
+  password: string;
+}): Promise<AdminSessionPayload> {
+  const res = await apiRequest<AdminSessionPayload>('/api/admin/auth/login', {
     method: 'POST',
-    body: { initData },
+    body: params,
     scope: 'public',
   });
   setAdminSessionToken(res.token);
   return res;
 }
 
-export async function loginAdminWithBotCode(params: {
-  telegramId: string;
-  code: string;
+export async function loginAdminWithWallet(params: {
+  rawAddress: string;
+  friendlyAddress: string;
+  publicKey: string;
+  chainId: string;
+  tonProof: TonProofPayload;
 }): Promise<AdminSessionPayload> {
-  const res = await apiRequest<AdminSessionPayload>('/api/admin/auth/code', {
+  const res = await apiRequest<AdminSessionPayload>('/api/admin/auth/wallet', {
     method: 'POST',
     body: params,
     scope: 'public',
@@ -317,7 +322,7 @@ export async function fetchAllTasksAdmin(): Promise<{
 export async function createTaskAdmin(params: {
   title: string;
   description: string;
-  taskType: 'telegram_join' | 'link_visit' | 'social' | 'custom';
+  taskType: 'link_visit' | 'social' | 'custom';
   actionUrl: string;
   rewardRoxen: number;
   maxCompletions: number;
@@ -372,8 +377,11 @@ export async function fetchAllAdmins(): Promise<AdminRecord[]> {
 }
 
 export async function grantAdminRole(params: {
-  telegramId?: string;
   memberId?: number;
+  walletAddress?: string;
+  email?: string;
+  password?: string;
+  displayName?: string;
   role: AdminRole;
 }): Promise<void> {
   await apiRequest('/api/admin/roles', {

@@ -109,10 +109,22 @@ export class LocalSqliteD1 implements D1Database {
 
 export async function createLocalD1Database(
   dbFilePath = ':memory:',
-  migrationFilePath = path.resolve(process.cwd(), 'd1/migrations/0001_init.sql'),
+  migrationsDirOrFile = path.resolve(process.cwd(), 'd1/migrations'),
 ): Promise<LocalSqliteD1> {
   const d1 = new LocalSqliteD1(dbFilePath);
-  const sql = fs.readFileSync(migrationFilePath, 'utf8');
-  await d1.exec(sql);
+  const stat = fs.statSync(migrationsDirOrFile);
+  if (stat.isDirectory()) {
+    const files = fs
+      .readdirSync(migrationsDirOrFile)
+      .filter((f) => f.endsWith('.sql'))
+      .sort();
+    for (const file of files) {
+      const sql = fs.readFileSync(path.join(migrationsDirOrFile, file), 'utf8');
+      await d1.exec(sql);
+    }
+  } else {
+    const sql = fs.readFileSync(migrationsDirOrFile, 'utf8');
+    await d1.exec(sql);
+  }
   return d1;
 }
