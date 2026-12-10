@@ -52,6 +52,15 @@ export function getAdminSessionToken(): string | null {
   return memoryAdminToken;
 }
 
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+
+function resolveApiUrl(path: string): string {
+  if (/^https?:\/\//i.test(path)) return path;
+  if (!API_BASE_URL) return path;
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  return `${API_BASE_URL}${normalizedPath}`;
+}
+
 export async function apiRequest<T>(
   path: string,
   options?: {
@@ -78,7 +87,7 @@ export async function apiRequest<T>(
     headers.Authorization = `Bearer ${token}`;
   }
 
-  const res = await fetch(path, {
+  const res = await fetch(resolveApiUrl(path), {
     method: options?.method || (options?.body !== undefined ? 'POST' : 'GET'),
     headers,
     body: options?.body !== undefined ? JSON.stringify(options.body) : undefined,

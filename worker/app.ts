@@ -49,17 +49,41 @@ function resolveClientIp(request: Request): string {
   );
 }
 
+function parseOriginSafe(value?: string): string | null {
+  const trimmed = (value || '').trim();
+  if (!trimmed) return null;
+  try {
+    return new URL(trimmed).origin;
+  } catch {
+    return null;
+  }
+}
+
 function isOriginAllowed(request: Request, env: WorkerEnv): boolean {
   const origin = request.headers.get('Origin');
   if (!origin) return true; // Same-origin or non-browser client
   try {
     const reqUrl = new URL(request.url);
     const origUrl = new URL(origin);
+    if (origUrl.protocol !== 'https:' && origUrl.protocol !== 'http:') {
+      return false;
+    }
     if (origUrl.origin === reqUrl.origin) return true;
-    if (env.APP_URL && new URL(env.APP_URL).origin === origUrl.origin) return true;
-    // Allow Telegram WebApp hosts & Cloudflare preview subdomains
+    if (parseOriginSafe(env.APP_URL) === origUrl.origin) return true;
+    if (parseOriginSafe(env.ADMIN_URL) === origUrl.origin) return true;
+
+    if (env.ALLOWED_ORIGINS) {
+      const extras = env.ALLOWED_ORIGINS.split(',')
+        .map((item) => parseOriginSafe(item))
+        .filter((item): item is string => Boolean(item));
+      if (extras.includes(origUrl.origin)) return true;
+    }
+
+    // Allow Telegram WebApp hosts, Cloudflare Pages/Workers domains & local dev
     if (
+      origUrl.hostname === 'telegram.org' ||
       origUrl.hostname.endsWith('.telegram.org') ||
+      origUrl.hostname.endsWith('.t.me') ||
       origUrl.hostname.endsWith('.pages.dev') ||
       origUrl.hostname.endsWith('.workers.dev') ||
       origUrl.hostname === 'localhost' ||
@@ -70,7 +94,25 @@ function isOriginAllowed(request: Request, env: WorkerEnv): boolean {
   } catch {
     return false;
   }
-  return true;
+  return false;
+}
+
+function withCorsHeaders(request: Request, env: WorkerEnv, response: Response): Response {
+  const origin = request.headers.get('Origin');
+  if (!origin || !isOriginAllowed(request, env)) {
+    return response;
+  }
+  const headers = new Headers(response.headers);
+  headers.set('Access-Control-Allow-Origin', origin);
+  headers.set('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
+  headers.set('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  headers.set('Access-Control-Max-Age', '86400');
+  headers.append('Vary', 'Origin');
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
 }
 
 export async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Response> {
@@ -78,13 +120,31 @@ export async function handleApiRequest(request: Request, env: WorkerEnv): Promis
   const path = url.pathname;
   const method = request.method.toUpperCase();
 
+  if (method === 'OPTIONS') {
+    if (!isOriginAllowed(request, env)) {
+      return errorResponse('Origin not allowed.', 403);
+    }
+    return withCorsHeaders(request, env, new Response(null, { status: 204 }));
+  }
+
   // Enforce foreign-origin check on state-changing requests
-  if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS' && path !== '/api/telegram/webhook') {
+  if (method !== 'GET' && method !== 'HEAD' && path !== '/api/telegram/webhook') {
     if (!isOriginAllowed(request, env)) {
       return errorResponse('Origin not allowed.', 403);
     }
   }
 
+  const response = await dispatchApiRequest(request, env, url, path, method);
+  return withCorsHeaders(request, env, response);
+}
+
+async function dispatchApiRequest(
+  request: Request,
+  env: WorkerEnv,
+  url: URL,
+  path: string,
+  method: string,
+): Promise<Response> {
   try {
     // 1. Health Check
     if (path === '/api/health' && method === 'GET') {

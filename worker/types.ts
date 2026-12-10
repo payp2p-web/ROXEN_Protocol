@@ -31,6 +31,8 @@ export interface WorkerEnv {
   TELEGRAM_WEBHOOK_SECRET?: string;
   TELEGRAM_BOT_USERNAME?: string;
   APP_URL?: string;
+  ADMIN_URL?: string;
+  ALLOWED_ORIGINS?: string;
   ASSETS?: {
     fetch(request: Request): Promise<Response>;
   };

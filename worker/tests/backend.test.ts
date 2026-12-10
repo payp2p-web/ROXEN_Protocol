@@ -580,4 +580,43 @@ describe('ROXEN Cloudflare D1 Backend & Cryptography', () => {
     });
     expect(sub2.status).toBe(409);
   });
+
+  it('handles CORS preflight and allows configured User and Admin custom domains while blocking unknown origins', async () => {
+    const env = await createTestEnv();
+    env.APP_URL = 'https://roxen.com';
+    env.ADMIN_URL = 'https://admin.roxen.com';
+
+    const preflightAdmin = await handleApiRequest(
+      new Request('https://roxen-worker.workers.dev/api/admin/bootstrap-status', {
+        method: 'OPTIONS',
+        headers: { Origin: 'https://admin.roxen.com' },
+      }),
+      env,
+    );
+    expect(preflightAdmin.status).toBe(204);
+    expect(preflightAdmin.headers.get('Access-Control-Allow-Origin')).toBe('https://admin.roxen.com');
+
+    const healthUser = await handleApiRequest(
+      new Request('https://roxen-worker.workers.dev/api/health', {
+        method: 'GET',
+        headers: { Origin: 'https://roxen.com' },
+      }),
+      env,
+    );
+    expect(healthUser.status).toBe(200);
+    expect(healthUser.headers.get('Access-Control-Allow-Origin')).toBe('https://roxen.com');
+
+    const blockedEvil = await handleApiRequest(
+      new Request('https://roxen-worker.workers.dev/api/auth/telegram', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://evil-phishing.example',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ initData: 'fake' }),
+      }),
+      env,
+    );
+    expect(blockedEvil.status).toBe(403);
+  });
 });

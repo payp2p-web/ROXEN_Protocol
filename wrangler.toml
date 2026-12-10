@@ -16,6 +16,7 @@ migrations_dir = "d1/migrations"
 [vars]
 TELEGRAM_BOT_USERNAME = ""
 APP_URL = "https://roxen.com"
+ADMIN_URL = "https://admin.roxen.com"
 # Configure encrypted Cloudflare Secrets via Wrangler CLI:
 # npx wrangler secret put TELEGRAM_BOT_TOKEN
 # npx wrangler secret put SESSION_SECRET
