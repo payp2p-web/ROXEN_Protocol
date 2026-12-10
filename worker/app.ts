@@ -9,6 +9,7 @@ import {
   serializeProtocolSettings,
   serializeUser,
 } from './lib/protocolMapper';
+import { ensureDatabaseSchema } from './lib/schemaBootstrap';
 import {
   allocateNextMemberId,
   authenticateRequest,
@@ -137,6 +138,15 @@ async function dispatchApiRequest(
   method: string,
 ): Promise<Response> {
   try {
+    if (!env?.DB) {
+      return errorResponse(
+        'Cloudflare D1 database binding (DB) is not configured on this deployment.',
+        503,
+      );
+    }
+
+    await ensureDatabaseSchema(env.DB);
+
     // 1. Health Check
     if (path === '/api/health' && method === 'GET') {
       await env.DB.prepare('SELECT 1 AS ok').first();

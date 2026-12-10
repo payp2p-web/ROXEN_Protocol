@@ -6,7 +6,7 @@ import { handleApiRequest } from '../app';
 import { finalizeVerifiedDuoActivation } from '../lib/duoService';
 import { computeMiningCountdown } from '../lib/mining';
 import { validateSafeHttpsRpcUrl } from '../lib/tonVerify';
-import { createLocalD1Database } from '../localD1';
+import { createLocalD1Database, LocalSqliteD1 } from '../localD1';
 import type { DbProtocolSettingsRow, DbUserRow, WorkerEnv } from '../types';
 
 const TEST_SESSION_SECRET = 'test_session_secret_for_roxen_d1_suite_32chars';
@@ -628,5 +628,35 @@ describe('ROXEN Web3 Cloudflare D1 Backend & Cryptography', () => {
       env,
     );
     expect(blockedEvil.status).toBe(403);
+  });
+
+  it('auto-bootstraps missing D1 tables including wallet_nonces on partially initialized databases', async () => {
+    const partialDb = new LocalSqliteD1(':memory:');
+    await partialDb.exec(
+      `CREATE TABLE IF NOT EXISTS rate_limits (
+        bucket_key TEXT PRIMARY KEY,
+        window_start INTEGER NOT NULL,
+        count INTEGER NOT NULL
+      );`,
+    );
+
+    const env: WorkerEnv = {
+      DB: partialDb,
+      APP_URL: 'https://roxen-protocol.pages.dev',
+      ADMIN_URL: 'https://roxen-admin.pages.dev',
+      SESSION_SECRET: TEST_SESSION_SECRET,
+    };
+
+    const nonceRes = await callApi(env, '/api/auth/wallet/nonce', { method: 'POST' });
+    expect(nonceRes.status).toBe(200);
+    expect(typeof nonceRes.json.nonce).toBe('string');
+
+    const bootStatus = await callApi(env, '/api/admin/bootstrap-status');
+    expect(bootStatus.status).toBe(200);
+    expect(bootStatus.json.bootstrapAvailable).toBe(true);
+
+    const pub = await callApi(env, '/api/public/settings');
+    expect(pub.status).toBe(200);
+    expect((pub.json.platformConfig as Record<string, unknown>).platformName).toBe('ROXEN');
   });
 });

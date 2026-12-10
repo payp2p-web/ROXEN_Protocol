@@ -14,6 +14,7 @@ import {
   createSignedSessionToken,
   writeAuditLog,
 } from '../lib/session';
+import { ensureDatabaseSchema } from '../lib/schemaBootstrap';
 import {
   fetchLiveProtocolWalletBalances,
   formatTonAddressFriendly,
@@ -72,21 +73,7 @@ function resolveAdminClientIp(request: Request): string {
 }
 
 async function ensureAdminCredentialsTable(db: D1Database): Promise<void> {
-  await db
-    .prepare(
-      `CREATE TABLE IF NOT EXISTS admin_credentials (
-        user_id TEXT PRIMARY KEY,
-        email TEXT NOT NULL UNIQUE,
-        password_hash TEXT NOT NULL,
-        password_salt TEXT NOT NULL,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-      )`,
-    )
-    .run();
-  await db
-    .prepare(`CREATE INDEX IF NOT EXISTS idx_admin_credentials_email ON admin_credentials(email)`)
-    .run();
+  await ensureDatabaseSchema(db);
 }
 
 export async function getProtocolSettings(env: WorkerEnv): Promise<DbProtocolSettingsRow> {
