@@ -7,13 +7,31 @@ export interface AuthContext {
   sessionId: string;
 }
 
+export type SessionAuthMethod =
+  | 'telegram_webapp'
+  | 'ton_wallet'
+  | 'admin_bootstrap'
+  | 'admin_email'
+  | 'admin_wallet'
+  | 'admin_bot_code';
+
+async function resolveSessionSecret(env: WorkerEnv): Promise<string> {
+  const explicit = env.SESSION_SECRET?.trim() || '';
+  if (explicit) return explicit;
+  const botToken = env.TELEGRAM_BOT_TOKEN?.trim() || '';
+  if (botToken) {
+    return hmacSha256Hex('roxen-session-key-v1', botToken);
+  }
+  return '';
+}
+
 export async function createSignedSessionToken(
   env: WorkerEnv,
   userId: string,
-  authMethod: 'ton_wallet' | 'admin_bootstrap' | 'admin_email' | 'admin_wallet',
+  authMethod: SessionAuthMethod,
   ttlSeconds = 60 * 60 * 24 * 7,
 ): Promise<{ token: string; expiresAt: string; sessionId: string }> {
-  const secret = env.SESSION_SECRET?.trim() || '';
+  const secret = await resolveSessionSecret(env);
   if (!secret) {
     throw new Error('SESSION_SECRET is not configured on the server.');
   }
@@ -50,7 +68,7 @@ export async function authenticateRequest(
   if (parts.length !== 4) {
     return null;
   }
-  const secret = env.SESSION_SECRET?.trim() || '';
+  const secret = await resolveSessionSecret(env);
   if (!secret) {
     return null;
   }

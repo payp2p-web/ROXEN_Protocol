@@ -25,6 +25,9 @@ export interface D1Database {
 export interface WorkerEnv {
   DB: D1Database;
   SESSION_SECRET?: string;
+  TELEGRAM_BOT_TOKEN?: string;
+  TELEGRAM_BOT_USERNAME?: string;
+  TELEGRAM_WEBHOOK_SECRET?: string;
   ADMIN_BOOTSTRAP_SECRET?: string;
   TON_API_KEY?: string;
   APP_URL?: string;

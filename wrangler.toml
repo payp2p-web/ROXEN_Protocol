@@ -10,13 +10,18 @@ binding = "ASSETS"
 [[d1_databases]]
 binding = "DB"
 database_name = "roxen-db"
-database_id = "REPLACE_WITH_YOUR_CLOUDFLARE_D1_DATABASE_ID"
+database_id = "c9a7dea5-2847-45a2-ac7c-a60e16e2e8d8"
 migrations_dir = "d1/migrations"
 
 [vars]
 APP_URL = "https://roxen-protocol.pages.dev"
 ADMIN_URL = "https://roxen-admin.pages.dev"
-# Configure encrypted Cloudflare Secrets via Wrangler CLI:
+ALLOWED_ORIGINS = "https://roxen-protocol.pages.dev,https://roxen-admin.pages.dev,https://web.telegram.org,https://t.me"
+# Configure encrypted Cloudflare Secrets on `roxen-worker` via Wrangler CLI:
 # npx wrangler secret put SESSION_SECRET
+# npx wrangler secret put TELEGRAM_BOT_TOKEN
+# npx wrangler secret put TELEGRAM_BOT_USERNAME
+# npx wrangler secret put TELEGRAM_WEBHOOK_SECRET
 # npx wrangler secret put ADMIN_BOOTSTRAP_SECRET
 # npx wrangler secret put TON_API_KEY
+

@@ -1,3 +1,4 @@
+import { getTelegramStartParam } from './telegram';
 import {
   DuoStatus,
   type PlatformConfig,
@@ -26,6 +27,7 @@ export const DEFAULT_EMPTY_PLATFORM_CONFIG: Omit<PlatformConfig, 'updatedAt' | '
   platformName: 'ROXEN',
   logoUrl: '',
   telegramUrl: '',
+  telegramBotUsername: '',
   networkName: '',
   chainId: '',
   rpcUrl: '',
@@ -259,7 +261,11 @@ export function validateImageFile(file: File): string | null {
   return null;
 }
 
-export function buildReferralUrl(userId: number, _botUsername?: string | null): string {
+export function buildReferralUrl(userId: number, botUsername?: string | null): string {
+  const cleanBot = (botUsername || '').trim().replace(/^@+/, '');
+  if (cleanBot) {
+    return `https://t.me/${cleanBot}?startapp=ref_${userId}`;
+  }
   if (typeof window === 'undefined') {
     return `https://roxen-protocol.pages.dev/?ref=${userId}`;
   }
@@ -270,6 +276,7 @@ export function parseReferralParam(): number | null {
   if (typeof window === 'undefined') return null;
   const params = new URLSearchParams(window.location.search);
   const candidates = [
+    getTelegramStartParam(),
     params.get('ref') || '',
     params.get('startapp') || '',
   ];

@@ -17,7 +17,9 @@ interface AdminTasksViewProps {
 export function AdminTasksView({ tasks, submissions, onRefresh }: AdminTasksViewProps) {
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
-  const [taskType, setTaskType] = useState<'link_visit' | 'social' | 'custom'>('link_visit');
+  const [taskType, setTaskType] = useState<'telegram_join' | 'link_visit' | 'social' | 'custom'>(
+    'telegram_join',
+  );
   const [actionUrl, setActionUrl] = useState('');
   const [rewardRoxen, setRewardRoxen] = useState('10');
   const [maxCompletions, setMaxCompletions] = useState('500');
@@ -175,6 +177,7 @@ export function AdminTasksView({ tasks, submissions, onRefresh }: AdminTasksView
                   onChange={(e) => setTaskType(e.target.value as typeof taskType)}
                   className={inputClass}
                 >
+                  <option value="telegram_join">Telegram Join / Channel</option>
                   <option value="link_visit">Link Visit</option>
                   <option value="social">Social Action</option>
                   <option value="custom">Custom Proof</option>

@@ -1,4 +1,4 @@
-import { generateKeyPairSync, sign as ed25519Sign } from 'node:crypto';
+import { createHmac, generateKeyPairSync, sign as ed25519Sign } from 'node:crypto';
 import { Address } from '@ton/core';
 // @ts-expect-error Bun test runner built-in module
 import { describe, expect, it } from 'bun:test';
@@ -11,6 +11,40 @@ import type { DbProtocolSettingsRow, DbUserRow, WorkerEnv } from '../types';
 
 const TEST_SESSION_SECRET = 'test_session_secret_for_roxen_d1_suite_32chars';
 const TEST_BOOTSTRAP_SECRET = 'test_bootstrap_secret_998877';
+const TEST_BOT_TOKEN = '123456789:TEST_TELEGRAM_BOT_TOKEN_FOR_ROXEN';
+const TEST_WEBHOOK_SECRET = 'test_webhook_secret_token_abc';
+
+function buildSignedTelegramInitData(params: {
+  botToken: string;
+  user: {
+    id: number;
+    first_name?: string;
+    last_name?: string;
+    username?: string;
+  };
+  authDate?: number;
+  startParam?: string;
+}) {
+  const authDate = params.authDate ?? Math.floor(Date.now() / 1000);
+  const search = new URLSearchParams();
+  search.set('auth_date', String(authDate));
+  if (params.startParam) {
+    search.set('start_param', params.startParam);
+  }
+  search.set('user', JSON.stringify(params.user));
+
+  const pairs: string[] = [];
+  search.forEach((value, key) => {
+    pairs.push(`${key}=${value}`);
+  });
+  pairs.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const dataCheckString = pairs.join('\n');
+
+  const secretKey = createHmac('sha256', 'WebAppData').update(params.botToken).digest();
+  const hash = createHmac('sha256', secretKey).update(dataCheckString).digest('hex');
+  search.set('hash', hash);
+  return search.toString();
+}
 
 async function buildSignedTonProof(params: {
   rawAddress: string;
@@ -72,7 +106,7 @@ async function buildSignedTonProof(params: {
   };
 }
 
-async function createTestEnv(): Promise<WorkerEnv> {
+async function createTestEnv(withTelegram = false): Promise<WorkerEnv> {
   const DB = await createLocalD1Database(':memory:');
   return {
     DB,
@@ -80,15 +114,28 @@ async function createTestEnv(): Promise<WorkerEnv> {
     ADMIN_URL: 'https://roxen-admin.pages.dev',
     SESSION_SECRET: TEST_SESSION_SECRET,
     ADMIN_BOOTSTRAP_SECRET: TEST_BOOTSTRAP_SECRET,
+    ...(withTelegram
+      ? {
+          TELEGRAM_BOT_TOKEN: TEST_BOT_TOKEN,
+          TELEGRAM_BOT_USERNAME: 'RoxenTestBot',
+          TELEGRAM_WEBHOOK_SECRET: TEST_WEBHOOK_SECRET,
+        }
+      : {}),
   };
 }
 
 async function callApi(
   env: WorkerEnv,
   path: string,
-  options: { method?: string; body?: unknown; token?: string; origin?: string } = {},
+  options: {
+    method?: string;
+    body?: unknown;
+    token?: string;
+    origin?: string;
+    extraHeaders?: Record<string, string>;
+  } = {},
 ) {
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string> = { ...(options.extraHeaders || {}) };
   if (options.token) {
     headers.Authorization = `Bearer ${options.token}`;
   }
@@ -137,19 +184,23 @@ async function loginWalletUser(
 }
 
 describe('ROXEN Web3 Cloudflare D1 Backend & Cryptography', () => {
-  it('initializes schema and serves health + public settings in web_ton_connect mode', async () => {
-    const env = await createTestEnv();
+  it('initializes schema and serves health + public settings in hybrid_telegram_and_web3 mode', async () => {
+    const env = await createTestEnv(true);
     const health = await callApi(env, '/api/health');
     expect(health.status).toBe(200);
     expect(health.json.ok).toBe(true);
     expect(health.json.database).toBe('cloudflare-d1');
-    expect(health.json.authMode).toBe('web_ton_connect');
+    expect(health.json.schemaVersion).toBe('0003_telegram_and_schema_parity');
+    expect(health.json.authMode).toBe('hybrid_telegram_and_web3');
+    expect(health.json.telegramBotConfigured).toBe(true);
+    expect(Array.isArray(health.json.migrationsApplied)).toBe(true);
 
     const pub = await callApi(env, '/api/public/settings');
     expect(pub.status).toBe(200);
     const cfg = pub.json.platformConfig as Record<string, unknown>;
     expect(cfg.xrockSymbol).toBe('GRAM');
     expect(cfg.duoActivationPrice).toBe(0.25);
+    expect(cfg.telegramBotUsername).toBe('RoxenTestBot');
   });
 
   it('verifies TON ton_proof Ed25519 signatures, rejects tampered signatures, and blocks nonce replay', async () => {
@@ -628,15 +679,218 @@ describe('ROXEN Web3 Cloudflare D1 Backend & Cryptography', () => {
       env,
     );
     expect(blockedEvil.status).toBe(403);
+
+    const tgWebPreflight = await handleApiRequest(
+      new Request('https://roxen-protocol.pages.dev/api/auth/telegram', {
+        method: 'OPTIONS',
+        headers: { Origin: 'https://web.telegram.org' },
+      }),
+      env,
+    );
+    expect(tgWebPreflight.status).toBe(204);
+    expect(tgWebPreflight.headers.get('Access-Control-Allow-Origin')).toBe('https://web.telegram.org');
   });
 
-  it('auto-bootstraps missing D1 tables including wallet_nonces on partially initialized databases', async () => {
+  it('verifies Telegram Mini App initData, enforces expiry/tamper checks, handles Bot webhook & /admincode single-use login', async () => {
+    const env = await createTestEnv(true);
+
+    // 1. Tampered initData fails (401)
+    const validInit1 = buildSignedTelegramInitData({
+      botToken: TEST_BOT_TOKEN,
+      user: { id: 777001, first_name: 'Alice', username: 'alice_tg' },
+    });
+    const badInit = validInit1.replace(/hash=[0-9a-f]{64}/, `hash=${'0'.repeat(64)}`);
+    const badTgRes = await callApi(env, '/api/auth/telegram', {
+      method: 'POST',
+      body: { initData: badInit },
+    });
+    expect(badTgRes.status).toBe(401);
+
+    // 2. Expired auth_date fails (401)
+    const expiredInit = buildSignedTelegramInitData({
+      botToken: TEST_BOT_TOKEN,
+      user: { id: 777001, first_name: 'Alice', username: 'alice_tg' },
+      authDate: Math.floor(Date.now() / 1000) - 200_000,
+    });
+    const expiredRes = await callApi(env, '/api/auth/telegram', {
+      method: 'POST',
+      body: { initData: expiredInit },
+    });
+    expect(expiredRes.status).toBe(401);
+
+    // 3. Valid Telegram initData registers Member #1 & builds t.me referral link
+    const tgUser1Res = await callApi(env, '/api/auth/telegram', {
+      method: 'POST',
+      body: { initData: validInit1 },
+    });
+    expect(tgUser1Res.status).toBe(200);
+    expect(tgUser1Res.json.isNewAccount).toBe(true);
+    const tgProfile1 = tgUser1Res.json.profile as Record<string, unknown>;
+    expect(tgProfile1.userId).toBe(1);
+    expect(tgProfile1.telegramId).toBe('777001');
+    expect(tgProfile1.telegramUsername).toBe('alice_tg');
+
+    const refRes = await callApi(env, '/api/referrals', {
+      token: String(tgUser1Res.json.token),
+    });
+    expect(refRes.status).toBe(200);
+    expect(refRes.json.referralLink).toBe('https://t.me/RoxenTestBot?startapp=ref_1');
+    expect(refRes.json.webFallbackLink).toBe('https://roxen-protocol.pages.dev/?ref=1');
+
+    // 4. Second Telegram user joins with start_param=ref_1
+    const validInit2 = buildSignedTelegramInitData({
+      botToken: TEST_BOT_TOKEN,
+      user: { id: 777002, first_name: 'Bob', username: 'bob_tg' },
+      startParam: 'ref_1',
+    });
+    const tgUser2Res = await callApi(env, '/api/auth/telegram', {
+      method: 'POST',
+      body: { initData: validInit2 },
+    });
+    expect(tgUser2Res.status).toBe(200);
+    const tgProfile2 = tgUser2Res.json.profile as Record<string, unknown>;
+    expect(tgProfile2.userId).toBe(2);
+    expect(tgProfile2.referredByUserId).toBe(1);
+
+    // 5. Telegram webhook rejects wrong secret token (401)
+    const badWebhook = await callApi(env, '/api/telegram/webhook', {
+      method: 'POST',
+      extraHeaders: { 'X-Telegram-Bot-Api-Secret-Token': 'wrong_secret' },
+      body: { message: { text: '/start', chat: { id: 10 }, from: { id: 10 } } },
+    });
+    expect(badWebhook.status).toBe(401);
+
+    // 6. Telegram webhook /start ref_1 registers Member #3 under Member #1, and /admincode issues 6-digit login code for Super Admin
+    const sentMessages: Array<{ chat_id: number | string; text: string }> = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const target = typeof input === 'string' ? input : input.toString();
+      if (target.startsWith('https://api.telegram.org/')) {
+        if (init?.body && typeof init.body === 'string') {
+          sentMessages.push(JSON.parse(init.body) as { chat_id: number | string; text: string });
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      return origFetch(input, init);
+    }) as typeof fetch;
+
+    try {
+      const startRes = await callApi(env, '/api/telegram/webhook', {
+        method: 'POST',
+        extraHeaders: { 'X-Telegram-Bot-Api-Secret-Token': TEST_WEBHOOK_SECRET },
+        body: {
+          message: {
+            text: '/start ref_1',
+            chat: { id: 777003, type: 'private' },
+            from: { id: 777003, first_name: 'Carol', username: 'carol_bot' },
+          },
+        },
+      });
+      expect(startRes.status).toBe(200);
+
+      const botUser = await env.DB.prepare(
+        `SELECT member_id, referred_by_member_id FROM users WHERE telegram_id = '777003'`,
+      ).first<{ member_id: number; referred_by_member_id: number }>();
+      expect(botUser?.member_id).toBe(3);
+      expect(botUser?.referred_by_member_id).toBe(1);
+
+      // Bootstrap Super Admin with Telegram ID 777001, then authenticate via Telegram Mini App AND /admincode
+      const bootTg = await callApi(env, '/api/admin/bootstrap', {
+        method: 'POST',
+        body: {
+          bootstrapSecret: TEST_BOOTSTRAP_SECRET,
+          telegramId: '777001',
+          displayName: 'TG Owner',
+        },
+      });
+      expect(bootTg.status).toBe(200);
+      expect(bootTg.json.role).toBe('super_admin');
+
+      const adminTgAuth = await callApi(env, '/api/admin/auth/telegram', {
+        method: 'POST',
+        body: { initData: validInit1 },
+      });
+      expect(adminTgAuth.status).toBe(200);
+      expect(adminTgAuth.json.role).toBe('super_admin');
+
+      const codeWebhookRes = await callApi(env, '/api/telegram/webhook', {
+        method: 'POST',
+        extraHeaders: { 'X-Telegram-Bot-Api-Secret-Token': TEST_WEBHOOK_SECRET },
+        body: {
+          message: {
+            text: '/admincode',
+            chat: { id: 777001, type: 'private' },
+            from: { id: 777001, first_name: 'Alice', username: 'alice_tg' },
+          },
+        },
+      });
+      expect(codeWebhookRes.status).toBe(200);
+
+      const codeMsg = sentMessages.find((m) => m.text.includes('ROXEN Admin Login Code:'));
+      expect(codeMsg).toBeTruthy();
+      const match = /ROXEN Admin Login Code:\s*([0-9]{6})/.exec(codeMsg!.text);
+      expect(match?.[1]).toBeTruthy();
+      const sixDigitCode = match![1];
+
+      // Exchange 6-digit code once -> succeeds
+      const codeLogin1 = await callApi(env, '/api/admin/auth/code', {
+        method: 'POST',
+        body: { code: sixDigitCode },
+      });
+      expect(codeLogin1.status).toBe(200);
+      expect(codeLogin1.json.role).toBe('super_admin');
+
+      // Replaying same 6-digit code fails -> 401
+      const codeLoginReplay = await callApi(env, '/api/admin/auth/code', {
+        method: 'POST',
+        body: { code: sixDigitCode },
+      });
+      expect(codeLoginReplay.status).toBe(401);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('auto-migrates partially initialized D1 databases and preserves pre-existing rows', async () => {
     const partialDb = new LocalSqliteD1(':memory:');
+    // Simulate a partially initialized DB with rate_limits + an older users table missing newer columns
     await partialDb.exec(
       `CREATE TABLE IF NOT EXISTS rate_limits (
         bucket_key TEXT PRIMARY KEY,
         window_start INTEGER NOT NULL,
         count INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS users (
+        id TEXT PRIMARY KEY,
+        member_id INTEGER NOT NULL UNIQUE,
+        telegram_id TEXT NOT NULL UNIQUE,
+        display_name TEXT NOT NULL,
+        default_username TEXT NOT NULL,
+        referred_by_id TEXT,
+        referred_by_member_id INTEGER NOT NULL DEFAULT 0,
+        second_upline_id TEXT,
+        second_upline_member_id INTEGER NOT NULL DEFAULT 0,
+        network_depth INTEGER NOT NULL DEFAULT 0,
+        wallet_address TEXT NOT NULL DEFAULT '',
+        wallet_normalized TEXT NOT NULL DEFAULT '',
+        duo_status TEXT NOT NULL DEFAULT 'INACTIVE',
+        duo_activated_at TEXT,
+        nft_level INTEGER NOT NULL DEFAULT 0,
+        direct_partners_count INTEGER NOT NULL DEFAULT 0,
+        total_team_count INTEGER NOT NULL DEFAULT 0,
+        gram_balance REAL NOT NULL DEFAULT 0,
+        mining_token_balance REAL NOT NULL DEFAULT 0,
+        task_roxen_balance REAL NOT NULL DEFAULT 0,
+        airdrop_eligible_balance REAL NOT NULL DEFAULT 0,
+        airdrop_claimed_balance REAL NOT NULL DEFAULT 0,
+        account_status TEXT NOT NULL DEFAULT 'ACTIVE',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      INSERT INTO users (
+        id, member_id, telegram_id, display_name, default_username, gram_balance, created_at, updated_at
+      ) VALUES (
+        'legacy_user_1', 1, '900123', 'Legacy Pioneer', 'User1', 12.5, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'
       );`,
     );
 
@@ -646,6 +900,29 @@ describe('ROXEN Web3 Cloudflare D1 Backend & Cryptography', () => {
       ADMIN_URL: 'https://roxen-admin.pages.dev',
       SESSION_SECRET: TEST_SESSION_SECRET,
     };
+
+    const health = await callApi(env, '/api/health');
+    expect(health.status).toBe(200);
+    expect(health.json.schemaVersion).toBe('0003_telegram_and_schema_parity');
+    expect(Number(health.json.tableCount)).toBeGreaterThanOrEqual(23);
+
+    // Pre-existing user row and balance are intact and additive columns were added
+    const preserved = await partialDb
+      .prepare(
+        `SELECT member_id, display_name, gram_balance, telegram_username, avatar_url FROM users WHERE id = 'legacy_user_1'`,
+      )
+      .first<{
+        member_id: number;
+        display_name: string;
+        gram_balance: number;
+        telegram_username: string;
+        avatar_url: string;
+      }>();
+    expect(preserved?.member_id).toBe(1);
+    expect(preserved?.display_name).toBe('Legacy Pioneer');
+    expect(preserved?.gram_balance).toBe(12.5);
+    expect(preserved?.telegram_username).toBe('');
+    expect(preserved?.avatar_url).toBe('');
 
     const nonceRes = await callApi(env, '/api/auth/wallet/nonce', { method: 'POST' });
     expect(nonceRes.status).toBe(200);
@@ -658,5 +935,9 @@ describe('ROXEN Web3 Cloudflare D1 Backend & Cryptography', () => {
     const pub = await callApi(env, '/api/public/settings');
     expect(pub.status).toBe(200);
     expect((pub.json.platformConfig as Record<string, unknown>).platformName).toBe('ROXEN');
+
+    const newUser = await loginWalletUser(env, `0:${'55'.repeat(32)}`, { displayName: 'New User' });
+    expect(newUser.res.status).toBe(200);
+    expect((newUser.res.json.profile as Record<string, unknown>).userId).toBe(2);
   });
 });

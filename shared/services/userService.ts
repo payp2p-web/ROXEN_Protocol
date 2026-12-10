@@ -77,6 +77,22 @@ export async function authenticateWithWallet(params: {
   return res;
 }
 
+export async function authenticateWithTelegram(params: {
+  initData: string;
+  referralMemberId?: number | null;
+}): Promise<WalletAuthSessionResponse> {
+  const res = await apiRequest<WalletAuthSessionResponse>('/api/auth/telegram', {
+    method: 'POST',
+    body: {
+      initData: params.initData,
+      referralMemberId: params.referralMemberId ?? null,
+    },
+    scope: 'public',
+  });
+  setUserSessionToken(res.token);
+  return res;
+}
+
 export async function logoutUserSession(): Promise<void> {
   try {
     await apiRequest('/api/auth/logout', { method: 'POST', scope: 'user' });

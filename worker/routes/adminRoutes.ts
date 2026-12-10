@@ -1,6 +1,7 @@
 import {
   hashPasswordPbkdf2,
   randomUuid,
+  sha256Hex,
   timingSafeEqual,
   verifyPasswordPbkdf2,
 } from '../lib/crypto';
@@ -15,6 +16,7 @@ import {
   writeAuditLog,
 } from '../lib/session';
 import { ensureDatabaseSchema } from '../lib/schemaBootstrap';
+import { verifyTelegramInitData } from '../lib/telegramAuth';
 import {
   fetchLiveProtocolWalletBalances,
   formatTonAddressFriendly,
@@ -120,6 +122,7 @@ export async function handleAdminRequest(
       bootstrapSecret?: string;
       email?: string;
       password?: string;
+      telegramId?: string;
       displayName?: string;
     }>(request);
 
@@ -131,13 +134,20 @@ export async function handleAdminRequest(
 
     const email = String(body.email || '').trim().toLowerCase();
     const password = String(body.password || '');
+    const telegramIdRaw = String(body.telegramId || '').trim().replace(/^@+/, '');
     const displayName = String(body.displayName || 'Super Admin').trim().slice(0, 40) || 'Super Admin';
 
-    if (!ADMIN_EMAIL_REGEX.test(email)) {
+    if (!email && !telegramIdRaw) {
+      return errorResponse('Provide either an administrator Email + Password or a Telegram ID.', 400);
+    }
+    if (email && !ADMIN_EMAIL_REGEX.test(email)) {
       return errorResponse('A valid administrator email address is required.', 400);
     }
-    if (password.length < 8 || password.length > 128) {
+    if (email && (password.length < 8 || password.length > 128)) {
       return errorResponse('Password must be between 8 and 128 characters.', 400);
+    }
+    if (telegramIdRaw && !/^[0-9]{3,20}$/.test(telegramIdRaw)) {
+      return errorResponse('Telegram ID must be numeric (3 to 20 digits).', 400);
     }
 
     await ensureAdminCredentialsTable(env.DB);
@@ -152,18 +162,20 @@ export async function handleAdminRequest(
       return errorResponse('Super Admin bootstrap is already permanently locked.', 409);
     }
 
-    const existingEmail = await env.DB.prepare(
-      `SELECT user_id FROM admin_credentials WHERE email = ? LIMIT 1`,
-    )
-      .bind(email)
-      .first<{ user_id: string }>();
-    if (existingEmail) {
-      return errorResponse('An administrator account with this email already exists.', 409);
+    if (email) {
+      const existingEmail = await env.DB.prepare(
+        `SELECT user_id FROM admin_credentials WHERE email = ? LIMIT 1`,
+      )
+        .bind(email)
+        .first<{ user_id: string }>();
+      if (existingEmail) {
+        return errorResponse('An administrator account with this email already exists.', 409);
+      }
     }
 
-    const accountIdentifier = `email:${email}`;
+    const accountIdentifier = telegramIdRaw || `email:${email}`;
     const nowIso = new Date().toISOString();
-    const { hash: hashHex, salt: saltHex } = await hashPasswordPbkdf2(password);
+    const creds = email ? await hashPasswordPbkdf2(password) : null;
 
     const lockRes = await env.DB.prepare(
       `UPDATE bootstrap_lock SET locked = 1, bootstrapped_at = ? WHERE id = 'admin_bootstrap' AND locked = 0`,
@@ -208,17 +220,19 @@ export async function handleAdminRequest(
       return errorResponse('Unable to initialize Super Admin user.', 500);
     }
 
-    await env.DB.prepare(
-      `INSERT INTO admin_credentials (user_id, email, password_hash, password_salt, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT(user_id) DO UPDATE SET
-         email = excluded.email,
-         password_hash = excluded.password_hash,
-         password_salt = excluded.password_salt,
-         updated_at = excluded.updated_at`,
-    )
-      .bind(user.id, email, hashHex, saltHex, nowIso, nowIso)
-      .run();
+    if (email && creds) {
+      await env.DB.prepare(
+        `INSERT INTO admin_credentials (user_id, email, password_hash, password_salt, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           email = excluded.email,
+           password_hash = excluded.password_hash,
+           password_salt = excluded.password_salt,
+           updated_at = excluded.updated_at`,
+      )
+        .bind(user.id, email, creds.hash, creds.salt, nowIso, nowIso)
+        .run();
+    }
 
     await env.DB.prepare(
       `INSERT INTO admin_roles (id, user_id, telegram_id, role, granted_by_user_id, created_at, updated_at)
@@ -237,12 +251,12 @@ export async function handleAdminRequest(
     const session = await createSignedSessionToken(env, user.id, 'admin_bootstrap');
     await writeAuditLog(env.DB, {
       actorUserId: user.id,
-      actorLabel: `Member #${user.member_id} (${email})`,
+      actorLabel: `Member #${user.member_id} (${email || `TG:${accountIdentifier}`})`,
       actorRole: 'super_admin',
       action: 'SUPER_ADMIN_BOOTSTRAPPED',
       targetType: 'admin_roles',
       targetId: user.id,
-      summary: `Initial Super Admin (${email}, Member #${user.member_id}) bootstrapped and bootstrap permanently locked.`,
+      summary: `Initial Super Admin (${email || `TG:${accountIdentifier}`}, Member #${user.member_id}) bootstrapped and bootstrap permanently locked.`,
     });
 
     return jsonResponse({
@@ -428,6 +442,121 @@ export async function handleAdminRequest(
     });
   }
 
+  // 4b. Admin Login via Telegram Mini App initData
+  if (path === '/api/admin/auth/telegram' && method === 'POST') {
+    const ip = resolveAdminClientIp(request);
+    const allowed = await checkRateLimit(env.DB, `admin_tg:${ip}`, 25, 60);
+    if (!allowed) {
+      return errorResponse('Too many Telegram admin sign-in attempts. Please wait a moment.', 429);
+    }
+
+    const body = await parseJsonBody<{ initData?: string }>(request);
+    let verified;
+    try {
+      verified = await verifyTelegramInitData(
+        String(body.initData || ''),
+        env.TELEGRAM_BOT_TOKEN || '',
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Telegram WebApp verification failed.';
+      const status = msg.includes('TELEGRAM_BOT_TOKEN') ? 503 : 401;
+      return errorResponse(msg, status);
+    }
+    const telegramId = String(verified.user.id);
+
+    const user = await env.DB.prepare(`SELECT * FROM users WHERE telegram_id = ? LIMIT 1`)
+      .bind(telegramId)
+      .first<DbUserRow>();
+    if (!user) {
+      return errorResponse('This Telegram account does not hold an authorized Admin role.', 403);
+    }
+    if (user.account_status === 'SUSPENDED') {
+      return errorResponse('This administrator account is currently suspended.', 403);
+    }
+
+    const adminRow = await env.DB.prepare(`SELECT role FROM admin_roles WHERE user_id = ? LIMIT 1`)
+      .bind(user.id)
+      .first<{ role: AdminPermissionRole }>();
+    if (!adminRow) {
+      return errorResponse('This Telegram account does not hold an authorized Admin role.', 403);
+    }
+
+    const session = await createSignedSessionToken(env, user.id, 'telegram_webapp');
+    return jsonResponse({
+      token: session.token,
+      expiresAt: session.expiresAt,
+      role: adminRow.role,
+      user: serializeUser(user),
+    });
+  }
+
+  // 4c. Admin Login via 6-digit one-time Telegram Bot code (/admincode)
+  if (path === '/api/admin/auth/code' && method === 'POST') {
+    const ip = resolveAdminClientIp(request);
+    const allowed = await checkRateLimit(env.DB, `admin_code:${ip}`, 15, 60);
+    if (!allowed) {
+      return errorResponse('Too many code verification attempts. Please wait a minute.', 429);
+    }
+
+    const body = await parseJsonBody<{ code?: string }>(request);
+    const code = String(body.code || '').trim();
+    if (!/^[0-9]{6}$/.test(code)) {
+      return errorResponse('Enter the 6-digit verification code from the ROXEN Telegram bot.', 400);
+    }
+
+    const codeHash = await sha256Hex(code);
+    const codeRow = await env.DB.prepare(
+      `SELECT code_hash, telegram_id, user_id, expires_at, used_at
+       FROM admin_login_codes
+       WHERE code_hash = ?
+       LIMIT 1`,
+    )
+      .bind(codeHash)
+      .first<{
+        code_hash: string;
+        telegram_id: string;
+        user_id: string;
+        expires_at: string;
+        used_at: string | null;
+      }>();
+
+    if (!codeRow || codeRow.used_at || Date.parse(codeRow.expires_at) <= Date.now()) {
+      return errorResponse('Verification code is invalid or expired. Request a new /admincode in Telegram.', 401);
+    }
+
+    const nowIso = new Date().toISOString();
+    const markRes = await env.DB.prepare(
+      `UPDATE admin_login_codes SET used_at = ? WHERE code_hash = ? AND used_at IS NULL`,
+    )
+      .bind(nowIso, codeHash)
+      .run();
+    if (!markRes.meta.changes) {
+      return errorResponse('Verification code has already been used.', 401);
+    }
+
+    const user = await env.DB.prepare(`SELECT * FROM users WHERE id = ? LIMIT 1`)
+      .bind(codeRow.user_id)
+      .first<DbUserRow>();
+    if (!user || user.account_status === 'SUSPENDED') {
+      return errorResponse('Administrator account is unavailable or suspended.', 403);
+    }
+
+    const adminRow = await env.DB.prepare(`SELECT role FROM admin_roles WHERE user_id = ? LIMIT 1`)
+      .bind(user.id)
+      .first<{ role: AdminPermissionRole }>();
+    if (!adminRow) {
+      return errorResponse('This user no longer holds an authorized Admin role.', 403);
+    }
+
+    const session = await createSignedSessionToken(env, user.id, 'admin_bot_code');
+    return jsonResponse({
+      token: session.token,
+      expiresAt: session.expiresAt,
+      role: adminRow.role,
+      user: serializeUser(user),
+    });
+  }
+
   // All remaining /api/admin/* endpoints require an authenticated Admin session
   if (!auth || !auth.adminRole) {
     return errorResponse('Administrator authentication required.', 401);
@@ -444,7 +573,7 @@ export async function handleAdminRequest(
   // GET /api/admin/settings
   if (path === '/api/admin/settings' && method === 'GET') {
     const settings = await getProtocolSettings(env);
-    return jsonResponse(serializeProtocolSettings(settings));
+    return jsonResponse(serializeProtocolSettings(settings, env.TELEGRAM_BOT_USERNAME || ''));
   }
 
   // PATCH /api/admin/settings (super_admin ONLY)
@@ -505,6 +634,21 @@ export async function handleAdminRequest(
       return errorResponse('Logo payload exceeds maximum allowed size.', 400);
     }
 
+    const telegramUrl = String(body.telegramUrl ?? current.telegram_url ?? '').trim().slice(0, 300);
+    if (telegramUrl && !/^https:\/\/(t\.me|telegram\.me)\//i.test(telegramUrl) && !/^https:\/\//i.test(telegramUrl)) {
+      return errorResponse('Telegram Community URL must start with https://', 400);
+    }
+
+    const telegramBotUsername = String(
+      body.telegramBotUsername ?? current.telegram_bot_username ?? env.TELEGRAM_BOT_USERNAME ?? '',
+    )
+      .trim()
+      .replace(/^@+/, '')
+      .slice(0, 64);
+    if (telegramBotUsername && !/^[a-zA-Z0-9_]{3,64}$/.test(telegramBotUsername)) {
+      return errorResponse('Telegram Bot Username may only contain letters, numbers, and underscores.', 400);
+    }
+
     const nowIso = new Date().toISOString();
     await env.DB.prepare(
       `UPDATE protocol_settings
@@ -536,8 +680,8 @@ export async function handleAdminRequest(
       .bind(
         String(body.platformName ?? current.platform_name ?? 'ROXEN').trim().slice(0, 60) || 'ROXEN',
         logoUrl,
-        '',
-        '',
+        telegramUrl,
+        telegramBotUsername,
         tonNetwork,
         tonChainId,
         safeRpc,
@@ -573,11 +717,11 @@ export async function handleAdminRequest(
       action: 'PROTOCOL_SETTINGS_UPDATED',
       targetType: 'protocol_settings',
       targetId: 'global',
-      summary: String(body.summary || 'Updated TON protocol, wallet, and Jetton settings.'),
+      summary: String(body.summary || 'Updated TON protocol, Telegram, wallet, and Jetton settings.'),
     });
 
     const updated = await getProtocolSettings(env);
-    return jsonResponse(serializeProtocolSettings(updated));
+    return jsonResponse(serializeProtocolSettings(updated, env.TELEGRAM_BOT_USERNAME || ''));
   }
 
   // GET /api/admin/nft-mining
@@ -915,7 +1059,7 @@ export async function handleAdminRequest(
     if (!title) return errorResponse('Task title is required.', 400);
     const rewardRoxen = Math.max(0, Number(body.rewardRoxen ?? 0) || 0);
     const maxCompletions = Math.max(0, Math.floor(Number(body.maxCompletions ?? 0) || 0));
-    const taskType = ['link_visit', 'social', 'custom'].includes(String(body.taskType))
+    const taskType = ['telegram_join', 'link_visit', 'social', 'custom'].includes(String(body.taskType))
       ? String(body.taskType)
       : 'link_visit';
     const actionUrl = String(body.actionUrl || '').trim().slice(0, 400);
@@ -1096,6 +1240,7 @@ export async function handleAdminRequest(
     const body = await parseJsonBody<{
       memberId?: number;
       walletAddress?: string;
+      telegramId?: string;
       email?: string;
       password?: string;
       displayName?: string;
@@ -1111,6 +1256,7 @@ export async function handleAdminRequest(
     const email = String(body.email || '').trim().toLowerCase();
     const password = String(body.password || '');
     const walletInput = String(body.walletAddress || '').trim();
+    const telegramIdInput = String(body.telegramId || '').trim().replace(/^@+/, '');
     const nowIso = new Date().toISOString();
 
     let targetUser: DbUserRow | null = null;
@@ -1118,6 +1264,13 @@ export async function handleAdminRequest(
     if (body.memberId && Number.isInteger(Number(body.memberId))) {
       targetUser = await env.DB.prepare(`SELECT * FROM users WHERE member_id = ? LIMIT 1`)
         .bind(Number(body.memberId))
+        .first<DbUserRow>();
+    } else if (telegramIdInput) {
+      if (!/^[0-9]{3,20}$/.test(telegramIdInput)) {
+        return errorResponse('Telegram ID must be numeric (3 to 20 digits).', 400);
+      }
+      targetUser = await env.DB.prepare(`SELECT * FROM users WHERE telegram_id = ? LIMIT 1`)
+        .bind(telegramIdInput)
         .first<DbUserRow>();
     } else if (walletInput) {
       if (!isValidTonAddressServer(walletInput)) {
@@ -1143,8 +1296,8 @@ export async function handleAdminRequest(
       }
     }
 
-    if (!targetUser && email) {
-      if (password.length < 8 || password.length > 128) {
+    if (!targetUser && (email || telegramIdInput)) {
+      if (email && !telegramIdInput && (password.length < 8 || password.length > 128)) {
         return errorResponse(
           'Password (8-128 chars) is required when creating a new email administrator.',
           400,
@@ -1154,7 +1307,7 @@ export async function handleAdminRequest(
       const memberId = await allocateNextMemberId(env.DB);
       const defaultUsername = `User${memberId}`;
       const displayName = String(body.displayName || '').trim().slice(0, 40) || defaultUsername;
-      const accountIdentifier = `email:${email}`;
+      const accountIdentifier = telegramIdInput || `email:${email}`;
 
       await env.DB.prepare(
         `INSERT INTO users (
@@ -1181,7 +1334,7 @@ export async function handleAdminRequest(
 
     if (!targetUser) {
       return errorResponse(
-        'Target user not found. Connect their TON wallet on the website first or provide Email + Password.',
+        'Target user not found. Provide Member ID, Telegram ID, TON Wallet, or Email + Password.',
         404,
       );
     }

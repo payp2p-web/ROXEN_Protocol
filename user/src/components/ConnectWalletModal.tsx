@@ -32,6 +32,18 @@ function TonDiamondIcon({ size = 24 }: { size?: number }) {
   );
 }
 
+function TelegramWalletIcon() {
+  return (
+    <svg width="28" height="28" viewBox="0 0 32 32" fill="none" aria-hidden="true" className="shrink-0">
+      <rect width="32" height="32" rx="9" fill="#0088CC" />
+      <path
+        d="M23.5 9.8L7.8 15.8C6.7 16.2 6.7 16.9 7.6 17.2L11.6 18.4L20.9 12.6C21.3 12.3 21.7 12.5 21.4 12.8L13.9 19.6L13.6 23.7C14 23.7 14.2 23.5 14.4 23.3L16.3 21.5L20.3 24.4C21 24.8 21.5 24.6 21.7 23.7L24.4 11.1C24.7 10 24.1 9.5 23.5 9.8Z"
+        fill="#FFFFFF"
+      />
+    </svg>
+  );
+}
+
 function TonkeeperIcon() {
   return (
     <svg width="28" height="28" viewBox="0 0 32 32" fill="none" aria-hidden="true" className="shrink-0">
@@ -120,6 +132,26 @@ export function ConnectWalletModal({
             </div>
 
             <div className="space-y-2.5">
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => void onSelectTonWallet('telegram-wallet')}
+                className="roxen-subcard-cyan w-full min-h-[54px] px-4 rounded-2xl hover:brightness-115 flex items-center justify-between gap-3 text-left transition-all active:scale-[0.99] disabled:opacity-60 cursor-pointer"
+              >
+                <span className="flex items-center gap-3.5">
+                  <TelegramWalletIcon />
+                  <span>
+                    <span className="block text-[15px] font-semibold text-white leading-tight">
+                      Wallet in Telegram
+                    </span>
+                    <span className="block text-[11px] text-cyan-200/75">Built-in Telegram TON</span>
+                  </span>
+                </span>
+                {busyWallet === 'telegram-wallet' && (
+                  <Loader2 className="w-4 h-4 text-[#00F0FF] animate-spin shrink-0" />
+                )}
+              </button>
+
               <button
                 type="button"
                 disabled={isBusy}

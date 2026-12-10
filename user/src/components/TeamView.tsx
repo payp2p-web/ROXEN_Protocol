@@ -23,7 +23,8 @@ export function TeamView({
   const [drillStack, setDrillStack] = useState<UserProfile[]>([]);
 
   const activeRoot = drillStack.length > 0 ? drillStack[drillStack.length - 1] : profile;
-  const referralUrl = referralLink || buildReferralUrl(profile.userId);
+  const referralUrl =
+    referralLink || buildReferralUrl(profile.userId, platformConfig?.telegramBotUsername);
 
   const memberByUid = useMemo(() => {
     const map = new Map<string, UserProfile>();
@@ -132,7 +133,7 @@ export function TeamView({
           </h1>
           <p className="text-sm text-slate-400">
             Direct referrals count toward NFT Mining progression as soon as they join ROXEN via
-            your website referral link.
+            your referral link on Telegram or the web.
           </p>
         </div>
         <div className="flex items-center gap-2 bg-[#050824] border border-cyan-400/25 rounded-xl p-1.5 pl-3.5 max-w-full lg:w-[390px]">
@@ -236,7 +237,7 @@ export function TeamView({
               No Direct Partners yet for {activeRoot.displayName}.
             </p>
             <p className="text-xs text-slate-500">
-              Share your website referral link so new members join permanently under Member ID{' '}
+              Share your referral link so new members join permanently under Member ID{' '}
               <span className="font-mono">{profile.userId}</span>.
             </p>
           </div>

@@ -14,6 +14,7 @@ import {
   Loader2,
   Pickaxe,
   RefreshCw,
+  Send,
   Settings,
   ShieldCheck,
   User as UserIcon,
@@ -44,6 +45,7 @@ import {
   createDuoActivationIntent,
   fetchDuoActivationStatus,
 } from '@shared/services/userService';
+import { openTelegramLink } from '@shared/telegram';
 import {
   type AirdropCampaign,
   DuoStatus,
@@ -569,24 +571,38 @@ export function HomeView({
           </div>
         </div>
 
-        {/* Website Referral Link Pill Bar */}
-        <div className="flex items-center gap-2.5">
-          <div className="flex-1 min-w-0 flex items-center gap-2.5 bg-[#050824]/90 border border-cyan-400/25 rounded-full px-3.5 py-2.5">
-            <Link2 className="w-4 h-4 text-cyan-300 shrink-0" />
-            <span className="text-xs font-mono text-indigo-100 truncate">{referralLink}</span>
+        {/* Unified Referral Link Pill Bar */}
+        <div className="space-y-2.5">
+          <div className="flex items-center gap-2.5">
+            <div className="flex-1 min-w-0 flex items-center gap-2.5 bg-[#050824]/90 border border-cyan-400/25 rounded-full px-3.5 py-2.5">
+              <Link2 className="w-4 h-4 text-cyan-300 shrink-0" />
+              <span className="text-xs font-mono text-indigo-100 truncate">{referralLink}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleCopyRef()}
+              className="roxen-btn-magenta min-h-[42px] px-4 sm:px-5 rounded-full text-xs sm:text-sm font-semibold text-white inline-flex items-center gap-1.5 shrink-0 cursor-pointer whitespace-nowrap"
+            >
+              {copied ? (
+                <Check className="w-4 h-4 text-emerald-200" />
+              ) : (
+                <Copy className="w-4 h-4" />
+              )}
+              <span>{copied ? 'Copied' : 'Copy'}</span>
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() => void handleCopyRef()}
-            className="roxen-btn-magenta min-h-[42px] px-4 sm:px-5 rounded-full text-xs sm:text-sm font-semibold text-white inline-flex items-center gap-1.5 shrink-0 cursor-pointer whitespace-nowrap"
-          >
-            {copied ? (
-              <Check className="w-4 h-4 text-emerald-200" />
-            ) : (
-              <Copy className="w-4 h-4" />
-            )}
-            <span>{copied ? 'Copied' : 'Copy'}</span>
-          </button>
+          {platformConfig?.telegramUrl && /^https:\/\//i.test(platformConfig.telegramUrl) && (
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => openTelegramLink(platformConfig.telegramUrl || '')}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-cyan-300 hover:text-white transition-colors cursor-pointer"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>Join Official Telegram Community</span>
+              </button>
+            </div>
+          )}
         </div>
       </section>
 

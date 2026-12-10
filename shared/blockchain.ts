@@ -10,7 +10,7 @@ import {
 import { apiRequest } from './api';
 import type { TonProofPayload } from './types';
 
-export type TonWalletOption = 'tonkeeper' | 'mytonwallet' | 'tonhub' | 'all';
+export type TonWalletOption = 'telegram-wallet' | 'tonkeeper' | 'mytonwallet' | 'tonhub' | 'all';
 
 export interface WalletConnectionResult {
   address: string;

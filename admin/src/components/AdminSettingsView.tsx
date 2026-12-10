@@ -42,7 +42,9 @@ export function AdminSettingsView({
   const [saving, setSaving] = useState(false);
   const [uploadingLogo, setUploadingLogo] = useState(false);
 
-  const [adminLookupType, setAdminLookupType] = useState<'email' | 'memberId' | 'walletAddress'>('email');
+  const [adminLookupType, setAdminLookupType] = useState<
+    'email' | 'memberId' | 'walletAddress' | 'telegramId'
+  >('email');
   const [adminLookupValue, setAdminLookupValue] = useState('');
   const [newAdminPassword, setNewAdminPassword] = useState('');
   const [newAdminDisplayName, setNewAdminDisplayName] = useState('');
@@ -81,8 +83,8 @@ export function AdminSettingsView({
         {
           platformName: form.platformName || 'ROXEN',
           logoUrl: form.logoUrl || '',
-          telegramUrl: '',
-          telegramBotUsername: '',
+          telegramUrl: form.telegramUrl || '',
+          telegramBotUsername: (form.telegramBotUsername || '').trim().replace(/^@+/, ''),
           networkName: tonNetwork === 'testnet' ? 'TON Testnet' : 'TON Mainnet',
           tonNetwork,
           chainId,
@@ -166,6 +168,7 @@ export function AdminSettingsView({
             : undefined,
         memberId: adminLookupType === 'memberId' ? Number(cleaned) : undefined,
         walletAddress: adminLookupType === 'walletAddress' ? cleaned : undefined,
+        telegramId: adminLookupType === 'telegramId' ? cleaned : undefined,
         role: newAdminRole,
       });
       setAdminLookupValue('');
@@ -283,6 +286,32 @@ export function AdminSettingsView({
                   </label>
                 )}
               </div>
+            </div>
+            <div>
+              <label className="block text-xs text-slate-300 mb-1">Telegram Bot Username</label>
+              <input
+                type="text"
+                disabled={!isSuperAdmin}
+                value={form.telegramBotUsername || ''}
+                onChange={(e) =>
+                  setForm({ ...form, telegramBotUsername: e.target.value.replace(/^@+/, '') })
+                }
+                placeholder="RoxenProtocolBot (without @)"
+                className={`${inputClass} font-mono`}
+              />
+            </div>
+            <div className="md:col-span-2">
+              <label className="block text-xs text-slate-300 mb-1">
+                Official Telegram Community / Channel URL
+              </label>
+              <input
+                type="url"
+                disabled={!isSuperAdmin}
+                value={form.telegramUrl || ''}
+                onChange={(e) => setForm({ ...form, telegramUrl: e.target.value })}
+                placeholder="https://t.me/roxen_protocol"
+                className={`${inputClass} font-mono`}
+              />
             </div>
           </div>
         </section>
@@ -564,7 +593,7 @@ export function AdminSettingsView({
           <h2 className="font-display text-lg font-semibold text-white">Authorized Admin Roles</h2>
           <p className="text-xs text-slate-400">
             Grant role access by creating an Email &amp; Password administrator or promoting an
-            existing Member ID or connected TON wallet address.
+            existing Member ID, Telegram User ID, or connected TON wallet address.
           </p>
         </div>
 
@@ -574,27 +603,36 @@ export function AdminSettingsView({
               <select
                 value={adminLookupType}
                 onChange={(e) => {
-                  setAdminLookupType(e.target.value as 'email' | 'memberId' | 'walletAddress');
+                  setAdminLookupType(
+                    e.target.value as 'email' | 'memberId' | 'walletAddress' | 'telegramId',
+                  );
                   setAdminLookupValue('');
                 }}
                 className={`${inputClass} md:col-span-3`}
               >
                 <option value="email">By Email &amp; Password</option>
+                <option value="telegramId">By Telegram ID</option>
                 <option value="memberId">By Member ID (#)</option>
                 <option value="walletAddress">By TON Wallet</option>
               </select>
               <input
                 type={adminLookupType === 'email' ? 'email' : 'text'}
-                inputMode={adminLookupType === 'memberId' ? 'numeric' : 'text'}
+                inputMode={
+                  adminLookupType === 'memberId' || adminLookupType === 'telegramId'
+                    ? 'numeric'
+                    : 'text'
+                }
                 required
                 value={adminLookupValue}
                 onChange={(e) => setAdminLookupValue(e.target.value)}
                 placeholder={
                   adminLookupType === 'email'
                     ? 'admin@roxen-protocol.pages.dev'
-                    : adminLookupType === 'memberId'
-                      ? 'Member ID (e.g. 1)'
-                      : 'TON Wallet Address (UQ... / EQ...)'
+                    : adminLookupType === 'telegramId'
+                      ? 'Telegram User ID (e.g. 123456789)'
+                      : adminLookupType === 'memberId'
+                        ? 'Member ID (e.g. 1)'
+                        : 'TON Wallet Address (UQ... / EQ...)'
                 }
                 className={`${inputClass} md:col-span-4 ${adminLookupType !== 'email' ? 'font-mono' : ''}`}
               />
@@ -656,6 +694,9 @@ export function AdminSettingsView({
                   </p>
                   <p className="text-xs font-mono text-slate-400">
                     {rec.role}
+                    {rec.telegramId && !/^wallet:|^email:/i.test(rec.telegramId)
+                      ? ` · TG ${rec.telegramId}`
+                      : ''}
                     {rec.walletAddress ? ` · ${shortenAddress(rec.walletAddress)}` : ''}
                   </p>
                 </div>

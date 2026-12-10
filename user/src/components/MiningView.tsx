@@ -28,6 +28,7 @@ import {
   submitNftMiningClaimBoc,
   submitTaskCompletion,
 } from '@shared/services/userService';
+import { openTelegramLink } from '@shared/telegram';
 import {
   type AirdropCampaign,
   DuoStatus,
@@ -435,19 +436,35 @@ export function MiningView({
                   ) : (
                     <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-2 border-t border-cyan-400/10">
                       {task.actionUrl && /^https:\/\//i.test(task.actionUrl) && (
-                        <a
-                          href={task.actionUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="min-h-[38px] px-3.5 rounded-lg border border-cyan-400/30 text-xs font-medium text-cyan-200 hover:text-white inline-flex items-center justify-center gap-1.5 shrink-0"
-                        >
-                          <span>Open Link</span>
-                          <ExternalLink className="w-3.5 h-3.5" />
-                        </a>
+                        task.taskType === 'telegram_join' ||
+                        /^https:\/\/(t\.me|telegram\.me)\//i.test(task.actionUrl) ? (
+                          <button
+                            type="button"
+                            onClick={() => openTelegramLink(task.actionUrl)}
+                            className="min-h-[38px] px-3.5 rounded-lg border border-cyan-400/30 text-xs font-medium text-cyan-200 hover:text-white inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
+                          >
+                            <span>Open Telegram</span>
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          </button>
+                        ) : (
+                          <a
+                            href={task.actionUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="min-h-[38px] px-3.5 rounded-lg border border-cyan-400/30 text-xs font-medium text-cyan-200 hover:text-white inline-flex items-center justify-center gap-1.5 shrink-0"
+                          >
+                            <span>Open Link</span>
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          </a>
+                        )
                       )}
                       <input
                         type="text"
-                        placeholder="Optional handle or note"
+                        placeholder={
+                          task.taskType === 'telegram_join'
+                            ? '@username or proof note'
+                            : 'Optional handle or note'
+                        }
                         value={proofMap[task.id] || ''}
                         onChange={(e) =>
                           setProofMap((prev) => ({ ...prev, [task.id]: e.target.value }))

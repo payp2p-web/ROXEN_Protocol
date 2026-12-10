@@ -37,7 +37,10 @@ export function serializeUser(row: DbUserRow) {
   };
 }
 
-export function serializeProtocolSettings(row: DbProtocolSettingsRow) {
+export function serializeProtocolSettings(
+  row: DbProtocolSettingsRow,
+  botUsernameFallback = '',
+) {
   let rates: Record<string, number> = {};
   try {
     const parsed = JSON.parse(row.mining_rates_json || '{}') as Record<string, unknown>;
@@ -49,12 +52,16 @@ export function serializeProtocolSettings(row: DbProtocolSettingsRow) {
     rates = {};
   }
 
+  const cleanBotUsername = (row.telegram_bot_username || botUsernameFallback || '')
+    .trim()
+    .replace(/^@+/, '');
+
   return {
     platformConfig: {
       platformName: row.platform_name || 'ROXEN',
       logoUrl: row.logo_url || '',
-      telegramUrl: '',
-      telegramBotUsername: '',
+      telegramUrl: row.telegram_url || '',
+      telegramBotUsername: cleanBotUsername,
       networkName: row.ton_network === 'testnet' ? 'TON Testnet' : 'TON Mainnet',
       tonNetwork: row.ton_network,
       chainId: row.ton_chain_id || (row.ton_network === 'testnet' ? '-3' : '-239'),

@@ -30,6 +30,8 @@ export function AdminUsersView({ users, onRefresh }: AdminUsersViewProps) {
         String(u.userId) === q ||
         u.displayName.toLowerCase().includes(q) ||
         u.defaultUsername.toLowerCase().includes(q) ||
+        u.telegramUsername.toLowerCase().includes(q) ||
+        u.telegramId.toLowerCase().includes(q) ||
         u.walletAddress.toLowerCase().includes(q) ||
         u.uid.toLowerCase().includes(q),
     );
@@ -66,7 +68,8 @@ export function AdminUsersView({ users, onRefresh }: AdminUsersViewProps) {
             Users &amp; Referral Networks
           </h1>
           <p className="text-sm text-slate-400">
-            Search members by permanent serial Member ID, display name, or TON wallet address.
+            Search members by permanent serial Member ID, Telegram username/ID, display name, or TON
+            wallet address.
           </p>
         </div>
         <div className="relative w-full sm:w-80">
@@ -75,7 +78,7 @@ export function AdminUsersView({ users, onRefresh }: AdminUsersViewProps) {
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search Member ID, name, or TON wallet..."
+            placeholder="Search ID, @telegram, name, or TON wallet..."
             className="w-full min-h-[42px] pl-10 pr-4 rounded-xl bg-[#050824] border border-cyan-400/25 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-300"
           />
         </div>
@@ -125,6 +128,11 @@ export function AdminUsersView({ users, onRefresh }: AdminUsersViewProps) {
                           <p className="font-medium text-white">{u.displayName}</p>
                           <p className="text-xs font-mono text-slate-500">
                             {u.defaultUsername} · Member #{u.userId}
+                            {u.telegramUsername
+                              ? ` · @${u.telegramUsername.replace(/^@+/, '')}`
+                              : u.telegramId && !/^wallet:|^email:/i.test(u.telegramId)
+                                ? ` · TG ${u.telegramId}`
+                                : ''}
                           </p>
                         </div>
                       </div>
@@ -196,6 +204,11 @@ export function AdminUsersView({ users, onRefresh }: AdminUsersViewProps) {
                   {selectedUser.displayName} · ID {selectedUser.userId}
                 </h2>
                 <p className="text-xs font-mono text-slate-400">
+                  {selectedUser.telegramUsername
+                    ? `@${selectedUser.telegramUsername.replace(/^@+/, '')} · `
+                    : selectedUser.telegramId && !/^wallet:|^email:/i.test(selectedUser.telegramId)
+                      ? `TG ${selectedUser.telegramId} · `
+                      : ''}
                   {selectedUser.walletAddress ? shortenAddress(selectedUser.walletAddress) : 'No wallet'} · Joined{' '}
                   {formatTimestamp(selectedUser.createdAt)}
                 </p>

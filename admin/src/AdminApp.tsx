@@ -19,6 +19,7 @@ import { RoxenMark } from '@shared/components/RoxenMark';
 import { formatTimestamp, shortenAddress } from '@shared/domain';
 import {
   type AdminMiningDashboardData,
+  authenticateAdminWithTelegram,
   bootstrapSuperAdmin,
   checkCurrentAdminSession,
   fetchAdminBootstrapStatus,
@@ -32,10 +33,12 @@ import {
   fetchAllTasksAdmin,
   fetchAllTransactionsAdmin,
   fetchAllUsersAdmin,
+  loginAdminWithCode,
   loginAdminWithEmail,
   loginAdminWithWallet,
   logoutAdminSession,
 } from '@shared/services/adminService';
+import { getTelegramInitData, initTelegramMiniApp } from '@shared/telegram';
 import {
   type AdminRecord,
   AdminRole,
@@ -113,6 +116,7 @@ export function AdminApp() {
 
   useEffect(() => {
     let mounted = true;
+    initTelegramMiniApp();
 
     async function bootstrapAuth() {
       try {
@@ -132,6 +136,26 @@ export function AdminApp() {
         if (existingSession) {
           setAdminUser(existingSession.user);
           setAuthorizedRole(existingSession.role);
+          return;
+        }
+
+        const initData = getTelegramInitData();
+        if (initData) {
+          try {
+            const tgSession = await authenticateAdminWithTelegram(initData);
+            if (mounted) {
+              setAdminUser(tgSession.user);
+              setAuthorizedRole(tgSession.role);
+            }
+          } catch (err) {
+            if (mounted) {
+              setAuthError(
+                err instanceof Error
+                  ? err.message
+                  : 'Telegram account is not authorized as an administrator.',
+              );
+            }
+          }
         }
       } finally {
         if (mounted) setAuthReady(true);
@@ -250,9 +274,25 @@ export function AdminApp() {
     }
   };
 
+  const handleTelegramCodeSignIn = async (code: string) => {
+    setAuthError(null);
+    setAccessDenied(false);
+    setAuthBusy(true);
+    try {
+      const res = await loginAdminWithCode(code);
+      setAdminUser(res.user);
+      setAuthorizedRole(res.role);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Invalid or expired Telegram bot code.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
   const handleBootstrapSuperAdmin = async (params: {
-    email: string;
-    password: string;
+    email?: string;
+    password?: string;
+    telegramId?: string;
     displayName?: string;
     bootstrapSecret?: string;
   }) => {
@@ -300,6 +340,7 @@ export function AdminApp() {
         logoUrl={platformConfig?.logoUrl}
         onEmailSignIn={handleEmailSignIn}
         onWalletSignIn={handleWalletSignIn}
+        onTelegramCodeSignIn={handleTelegramCodeSignIn}
         onBootstrapSuperAdmin={handleBootstrapSuperAdmin}
         onSignOut={handleSignOut}
       />

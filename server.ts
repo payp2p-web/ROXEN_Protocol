@@ -18,6 +18,9 @@ async function startServer() {
   const workerEnv: WorkerEnv = {
     DB: d1,
     SESSION_SECRET: process.env.SESSION_SECRET || 'local-dev-session-secret-change-in-prod',
+    TELEGRAM_BOT_TOKEN: process.env.TELEGRAM_BOT_TOKEN,
+    TELEGRAM_BOT_USERNAME: process.env.TELEGRAM_BOT_USERNAME,
+    TELEGRAM_WEBHOOK_SECRET: process.env.TELEGRAM_WEBHOOK_SECRET,
     ADMIN_BOOTSTRAP_SECRET: process.env.ADMIN_BOOTSTRAP_SECRET,
     TON_API_KEY: process.env.TON_API_KEY,
     APP_URL: process.env.APP_URL,

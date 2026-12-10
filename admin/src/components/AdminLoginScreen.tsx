@@ -2,6 +2,7 @@ import { useState } from 'react';
 import {
   ArrowRight,
   Crown,
+  KeyRound,
   LockKeyhole,
   LogOut,
   Mail,
@@ -21,9 +22,11 @@ interface AdminLoginScreenProps {
   logoUrl?: string;
   onEmailSignIn: (email: string, password: string) => Promise<void>;
   onWalletSignIn: () => Promise<void>;
+  onTelegramCodeSignIn: (code: string) => Promise<void>;
   onBootstrapSuperAdmin: (params: {
-    email: string;
-    password: string;
+    email?: string;
+    password?: string;
+    telegramId?: string;
     displayName?: string;
     bootstrapSecret?: string;
   }) => Promise<void>;
@@ -40,14 +43,17 @@ export function AdminLoginScreen({
   logoUrl,
   onEmailSignIn,
   onWalletSignIn,
+  onTelegramCodeSignIn,
   onBootstrapSuperAdmin,
   onSignOut,
 }: AdminLoginScreenProps) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [botCode, setBotCode] = useState('');
 
   const [bootstrapEmail, setBootstrapEmail] = useState('');
   const [bootstrapPassword, setBootstrapPassword] = useState('');
+  const [bootstrapTelegramId, setBootstrapTelegramId] = useState('');
   const [bootstrapName, setBootstrapName] = useState('Super Admin');
   const [bootstrapSecret, setBootstrapSecret] = useState('');
 
@@ -57,13 +63,24 @@ export function AdminLoginScreen({
     await onEmailSignIn(email.trim(), password);
   };
 
+  const handleBotCodeSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = botCode.trim();
+    if (!/^[0-9]{6}$/.test(cleaned)) return;
+    await onTelegramCodeSignIn(cleaned);
+  };
+
   const handleBootstrapSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!bootstrapEmail.trim() || bootstrapPassword.length < 8) return;
+    const cleanEmail = bootstrapEmail.trim();
+    const cleanTg = bootstrapTelegramId.trim();
+    if (!cleanEmail && !cleanTg) return;
+    if (cleanEmail && bootstrapPassword.length < 8) return;
     if (bootstrapSecretRequired && !bootstrapSecret.trim()) return;
     await onBootstrapSuperAdmin({
-      email: bootstrapEmail.trim(),
-      password: bootstrapPassword,
+      email: cleanEmail || undefined,
+      password: cleanEmail ? bootstrapPassword : undefined,
+      telegramId: cleanTg || undefined,
       displayName: bootstrapName.trim() || 'Super Admin',
       bootstrapSecret: bootstrapSecret.trim() || undefined,
     });
@@ -120,8 +137,7 @@ export function AdminLoginScreen({
                   Administrator Sign In
                 </h1>
                 <p className="text-sm text-indigo-200/80 leading-relaxed">
-                  Sign in with your administrator Email &amp; Password or connect an authorized TON
-                  wallet.
+                  Sign in with Email &amp; Password, a 6-digit Telegram Bot <span className="font-mono">/admincode</span>, or an authorized TON wallet.
                 </p>
               </div>
 
@@ -184,6 +200,34 @@ export function AdminLoginScreen({
                 <span className="w-full border-t border-cyan-400/15" />
               </div>
 
+              <form onSubmit={(e) => void handleBotCodeSubmit(e)} className="space-y-2.5">
+                <label htmlFor="admin-bot-code" className="block text-xs text-slate-300">
+                  Telegram Bot One-Time Code (<span className="font-mono text-cyan-300">/admincode</span>)
+                </label>
+                <div className="flex gap-2">
+                  <div className="relative flex-1">
+                    <KeyRound className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      id="admin-bot-code"
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      value={botCode}
+                      onChange={(e) => setBotCode(e.target.value.replace(/[^0-9]/g, '').slice(0, 6))}
+                      placeholder="6-digit code"
+                      className={`${inputClass} pl-10 font-mono tracking-widest`}
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={busy || botCode.trim().length !== 6}
+                    className="min-h-[44px] px-4 rounded-xl border border-cyan-400/40 bg-cyan-500/15 hover:bg-cyan-500/25 text-xs font-semibold text-cyan-100 whitespace-nowrap disabled:opacity-45 cursor-pointer"
+                  >
+                    Verify Code
+                  </button>
+                </div>
+              </form>
+
               <button
                 type="button"
                 disabled={busy}
@@ -204,8 +248,8 @@ export function AdminLoginScreen({
                     One-Time Initial Super Admin Setup
                   </div>
                   <p className="text-xs text-amber-100/80 leading-relaxed">
-                    No Super Admin exists yet. Create your initial Super Admin credentials below to
-                    claim and permanently lock setup.
+                    No Super Admin exists yet. Provide Email &amp; Password, a Telegram ID, or both
+                    to claim and permanently lock setup.
                   </p>
                   {bootstrapSecretRequired && (
                     <input
@@ -219,20 +263,27 @@ export function AdminLoginScreen({
                   )}
                   <input
                     type="email"
-                    required
                     value={bootstrapEmail}
                     onChange={(e) => setBootstrapEmail(e.target.value)}
-                    placeholder="Super Admin Email"
+                    placeholder="Super Admin Email (optional if Telegram ID set)"
                     className={`${inputClass} text-xs`}
                   />
                   <input
                     type="password"
-                    required
-                    minLength={8}
+                    required={Boolean(bootstrapEmail.trim())}
+                    minLength={bootstrapEmail.trim() ? 8 : undefined}
                     value={bootstrapPassword}
                     onChange={(e) => setBootstrapPassword(e.target.value)}
-                    placeholder="Password (min 8 characters)"
+                    placeholder="Password (min 8 characters when Email is set)"
                     className={`${inputClass} text-xs`}
+                  />
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={bootstrapTelegramId}
+                    onChange={(e) => setBootstrapTelegramId(e.target.value.replace(/[^0-9]/g, ''))}
+                    placeholder="Numeric Telegram User ID (optional)"
+                    className={`${inputClass} font-mono text-xs`}
                   />
                   <input
                     type="text"

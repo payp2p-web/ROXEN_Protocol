@@ -3,6 +3,7 @@ import {
   AlertCircle,
   Loader2,
   Menu,
+  Send,
   UserPlus,
   Wallet,
   X,
@@ -16,6 +17,7 @@ import {
   parseReferralParam,
 } from '@shared/domain';
 import { lookupReferralByUserId } from '@shared/services/userService';
+import { openTelegramLink } from '@shared/telegram';
 import type { PlatformConfig, ReferralCodeDoc } from '@shared/types';
 import { ConnectWalletModal } from './ConnectWalletModal';
 
@@ -46,6 +48,10 @@ export function AuthScreen({
   const gramSymbol = getRewardTokenSymbol(platformConfig);
   const miningSymbol = platformConfig?.miningTokenSymbol?.trim() || 'ROXEN';
   const authBusy = busyWallet !== null;
+  const botUsername = platformConfig?.telegramBotUsername?.trim().replace(/^@+/, '') || '';
+  const telegramBotUrl = botUsername
+    ? `https://t.me/${botUsername}?startapp=${refId ? `ref_${refId}` : 'home'}`
+    : '';
 
   useEffect(() => {
     if (!refId) return;
@@ -153,6 +159,19 @@ export function AuthScreen({
           >
             NFT Mining Levels
           </a>
+          {telegramBotUrl && (
+            <button
+              type="button"
+              onClick={() => {
+                setMenuOpen(false);
+                openTelegramLink(telegramBotUrl);
+              }}
+              className="w-full min-h-[42px] rounded-full border border-cyan-400/40 text-sm font-semibold text-cyan-200 hover:text-white flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <Send className="w-4 h-4" />
+              <span>Continue in Telegram</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={handlePrimaryAction}
@@ -205,7 +224,7 @@ export function AuthScreen({
           )}
 
           {/* Dual CTA Row */}
-          <div className="flex flex-row items-center justify-center gap-3 sm:gap-4 pt-2 max-w-md mx-auto">
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-3 sm:gap-4 pt-2 max-w-lg mx-auto">
             <button
               type="button"
               onClick={handlePrimaryAction}
@@ -224,6 +243,16 @@ export function AuthScreen({
                 </>
               )}
             </button>
+            {telegramBotUrl && (
+              <button
+                type="button"
+                onClick={() => openTelegramLink(telegramBotUrl)}
+                className="min-h-[50px] px-5 sm:px-6 rounded-full border border-cyan-400/45 bg-[#061036]/80 hover:border-cyan-300 text-sm sm:text-[15px] font-semibold text-cyan-100 hover:text-white whitespace-nowrap inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              >
+                <Send className="w-4 h-4 text-[#00F0FF]" />
+                <span>Continue in Telegram</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={scrollToOverview}

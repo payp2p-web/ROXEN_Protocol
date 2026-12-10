@@ -1,6 +1,31 @@
 import type { D1Database } from '../types';
 
-const SCHEMA_STATEMENTS: readonly string[] = [
+export interface AppliedMigrationRecord {
+  version: string;
+  description: string;
+  appliedAt: string;
+}
+
+export interface MigrationStatusReport {
+  schemaVersion: string;
+  tableCount: number;
+  migrationsApplied: AppliedMigrationRecord[];
+}
+
+interface MigrationDefinition {
+  version: string;
+  description: string;
+  statements: readonly string[];
+  additiveColumns?: readonly {
+    table: string;
+    column: string;
+    definition: string;
+  }[];
+}
+
+const SAFE_SQL_IDENT = /^[a-z_][a-z0-9_]*$/;
+
+const MIGRATION_0001_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS counters (
     name TEXT PRIMARY KEY,
     value INTEGER NOT NULL DEFAULT 0
@@ -57,7 +82,7 @@ const SCHEMA_STATEMENTS: readonly string[] = [
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     token_hash TEXT NOT NULL UNIQUE,
-    auth_method TEXT NOT NULL DEFAULT 'ton_wallet',
+    auth_method TEXT NOT NULL DEFAULT 'telegram_webapp',
     expires_at TEXT NOT NULL,
     revoked_at TEXT,
     created_at TEXT NOT NULL
@@ -71,6 +96,14 @@ const SCHEMA_STATEMENTS: readonly string[] = [
     used_at TEXT,
     created_at TEXT NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS admin_login_codes (
+    code_hash TEXT PRIMARY KEY,
+    telegram_id TEXT NOT NULL,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at TEXT NOT NULL,
+    used_at TEXT,
+    created_at TEXT NOT NULL
+  )`,
   `CREATE TABLE IF NOT EXISTS admin_roles (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
@@ -80,15 +113,6 @@ const SCHEMA_STATEMENTS: readonly string[] = [
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   )`,
-  `CREATE TABLE IF NOT EXISTS admin_credentials (
-    user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-    email TEXT NOT NULL UNIQUE,
-    password_hash TEXT NOT NULL,
-    password_salt TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-  )`,
-  `CREATE INDEX IF NOT EXISTS idx_admin_credentials_email ON admin_credentials(email)`,
   `CREATE TABLE IF NOT EXISTS protocol_settings (
     id TEXT PRIMARY KEY,
     platform_name TEXT NOT NULL DEFAULT 'ROXEN',
@@ -350,12 +374,93 @@ const SCHEMA_STATEMENTS: readonly string[] = [
   )`,
 ];
 
+const MIGRATION_0002_STATEMENTS: readonly string[] = [
+  `CREATE TABLE IF NOT EXISTS admin_credentials (
+    user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    email TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    password_salt TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_admin_credentials_email ON admin_credentials(email)`,
+];
+
+const MIGRATION_0003_STATEMENTS: readonly string[] = [
+  `CREATE INDEX IF NOT EXISTS idx_users_telegram_id ON users(telegram_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_admin_login_codes_tg ON admin_login_codes(telegram_id)`,
+  `INSERT OR IGNORE INTO counters (name, value) VALUES ('member_id', 0)`,
+  `UPDATE counters SET value = MAX(value, COALESCE((SELECT MAX(member_id) FROM users), 0)) WHERE name = 'member_id'`,
+  `INSERT OR IGNORE INTO bootstrap_lock (id, locked) VALUES ('admin_bootstrap', 0)`,
+  `INSERT OR IGNORE INTO protocol_settings (
+    id,
+    platform_name,
+    ton_network,
+    ton_chain_id,
+    ton_explorer_url,
+    duo_activation_price,
+    mining_duration_days,
+    updated_at
+  ) VALUES (
+    'global',
+    'ROXEN',
+    'mainnet',
+    '-239',
+    'https://tonviewer.com',
+    0.25,
+    30,
+    datetime('now')
+  )`,
+];
+
+const MIGRATIONS: readonly MigrationDefinition[] = [
+  {
+    version: '0001_init',
+    description: 'Core ROXEN Protocol tables, referrals, DUO splits, mining, tasks, and payouts',
+    statements: MIGRATION_0001_STATEMENTS,
+  },
+  {
+    version: '0002_web_auth',
+    description: 'Standalone web administrator credentials (email + PBKDF2-SHA256)',
+    statements: MIGRATION_0002_STATEMENTS,
+  },
+  {
+    version: '0003_telegram_and_schema_parity',
+    description: 'Migration ledger, Telegram Mini App & Bot code indexes, and additive parity',
+    statements: MIGRATION_0003_STATEMENTS,
+    additiveColumns: [
+      { table: 'users', column: 'telegram_username', definition: "TEXT NOT NULL DEFAULT ''" },
+      { table: 'users', column: 'telegram_first_name', definition: "TEXT NOT NULL DEFAULT ''" },
+      { table: 'users', column: 'telegram_last_name', definition: "TEXT NOT NULL DEFAULT ''" },
+      { table: 'users', column: 'telegram_photo_url', definition: "TEXT NOT NULL DEFAULT ''" },
+      { table: 'users', column: 'avatar_url', definition: "TEXT NOT NULL DEFAULT ''" },
+      { table: 'users', column: 'wallet_public_key', definition: "TEXT NOT NULL DEFAULT ''" },
+      { table: 'users', column: 'wallet_verified_at', definition: 'TEXT' },
+      { table: 'users', column: 'last_mining_accrual_at', definition: 'TEXT' },
+      { table: 'sessions', column: 'auth_method', definition: "TEXT NOT NULL DEFAULT 'telegram_webapp'" },
+      { table: 'sessions', column: 'revoked_at', definition: 'TEXT' },
+      { table: 'protocol_settings', column: 'telegram_url', definition: "TEXT NOT NULL DEFAULT ''" },
+      { table: 'protocol_settings', column: 'telegram_bot_username', definition: "TEXT NOT NULL DEFAULT ''" },
+      { table: 'protocol_settings', column: 'tonconnect_manifest_url', definition: "TEXT NOT NULL DEFAULT ''" },
+      { table: 'protocol_settings', column: 'allow_shared_wallets', definition: 'INTEGER NOT NULL DEFAULT 0' },
+      { table: 'protocol_settings', column: 'mining_max_reward_per_user', definition: 'REAL NOT NULL DEFAULT 0' },
+      { table: 'protocol_settings', column: 'unallocated_upline_balance', definition: 'REAL NOT NULL DEFAULT 0' },
+      { table: 'admin_roles', column: 'granted_by_user_id', definition: 'TEXT REFERENCES users(id) ON DELETE SET NULL' },
+      { table: 'tasks', column: 'requires_duo', definition: 'INTEGER NOT NULL DEFAULT 0' },
+      { table: 'tasks', column: 'max_completions', definition: 'INTEGER NOT NULL DEFAULT 0' },
+      { table: 'tasks', column: 'current_completions', definition: 'INTEGER NOT NULL DEFAULT 0' },
+    ],
+  },
+];
+
 const REQUIRED_TABLES = [
+  'schema_migrations',
   'counters',
   'bootstrap_lock',
   'users',
   'sessions',
   'wallet_nonces',
+  'admin_login_codes',
   'admin_roles',
   'admin_credentials',
   'protocol_settings',
@@ -374,8 +479,41 @@ const REQUIRED_TABLES = [
   'rate_limits',
 ] as const;
 
+const ALLOWED_TABLES_SET = new Set<string>(REQUIRED_TABLES);
+
 const initializedDbs = new WeakSet<D1Database>();
 const pendingInits = new WeakMap<D1Database, Promise<void>>();
+
+async function ensureAdditiveColumns(
+  db: D1Database,
+  columns: readonly { table: string; column: string; definition: string }[],
+): Promise<void> {
+  const columnsByTable = new Map<string, Set<string>>();
+
+  for (const patch of columns) {
+    if (
+      !SAFE_SQL_IDENT.test(patch.table) ||
+      !SAFE_SQL_IDENT.test(patch.column) ||
+      !ALLOWED_TABLES_SET.has(patch.table)
+    ) {
+      throw new Error(`Disallowed schema patch identifier: ${patch.table}.${patch.column}`);
+    }
+
+    let existingCols = columnsByTable.get(patch.table);
+    if (!existingCols) {
+      const info = await db.prepare(`PRAGMA table_info("${patch.table}")`).all<{ name: string }>();
+      existingCols = new Set(info.results.map((r) => String(r.name)));
+      columnsByTable.set(patch.table, existingCols);
+    }
+
+    if (!existingCols.has(patch.column)) {
+      await db
+        .prepare(`ALTER TABLE "${patch.table}" ADD COLUMN "${patch.column}" ${patch.definition}`)
+        .run();
+      existingCols.add(patch.column);
+    }
+  }
+}
 
 export async function ensureDatabaseSchema(db: D1Database): Promise<void> {
   if (initializedDbs.has(db)) {
@@ -388,16 +526,49 @@ export async function ensureDatabaseSchema(db: D1Database): Promise<void> {
   }
 
   const initPromise = (async () => {
+    await db
+      .prepare(
+        `CREATE TABLE IF NOT EXISTS schema_migrations (
+          version TEXT PRIMARY KEY,
+          description TEXT NOT NULL,
+          applied_at TEXT NOT NULL
+        )`,
+      )
+      .run();
+
     const placeholders = REQUIRED_TABLES.map(() => '?').join(', ');
-    const checkRow = await db
+    const tableCheck = await db
       .prepare(
         `SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type = 'table' AND name IN (${placeholders})`,
       )
       .bind(...REQUIRED_TABLES)
       .first<{ cnt: number }>();
 
-    if (Number(checkRow?.cnt || 0) < REQUIRED_TABLES.length) {
-      await db.batch(SCHEMA_STATEMENTS.map((sql) => db.prepare(sql)));
+    const appliedRes = await db
+      .prepare(`SELECT version FROM schema_migrations`)
+      .all<{ version: string }>();
+    const appliedVersions = new Set(appliedRes.results.map((r) => r.version));
+
+    const needsRepair =
+      Number(tableCheck?.cnt || 0) < REQUIRED_TABLES.length ||
+      MIGRATIONS.some((m) => !appliedVersions.has(m.version));
+
+    if (needsRepair) {
+      for (const migration of MIGRATIONS) {
+        if (migration.statements.length > 0) {
+          await db.batch(migration.statements.map((sql) => db.prepare(sql)));
+        }
+        if (migration.additiveColumns && migration.additiveColumns.length > 0) {
+          await ensureAdditiveColumns(db, migration.additiveColumns);
+        }
+        await db
+          .prepare(
+            `INSERT OR IGNORE INTO schema_migrations (version, description, applied_at)
+             VALUES (?, ?, ?)`,
+          )
+          .bind(migration.version, migration.description, new Date().toISOString())
+          .run();
+      }
     }
 
     initializedDbs.add(db);
@@ -409,4 +580,32 @@ export async function ensureDatabaseSchema(db: D1Database): Promise<void> {
   } finally {
     pendingInits.delete(db);
   }
+}
+
+export async function getMigrationStatus(db: D1Database): Promise<MigrationStatusReport> {
+  await ensureDatabaseSchema(db);
+
+  const appliedRes = await db
+    .prepare(
+      `SELECT version, description, applied_at FROM schema_migrations ORDER BY version ASC`,
+    )
+    .all<{ version: string; description: string; applied_at: string }>();
+
+  const tablesRes = await db
+    .prepare(
+      `SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name != '_cf_KV'`,
+    )
+    .first<{ cnt: number }>();
+
+  const latest = appliedRes.results[appliedRes.results.length - 1]?.version || '0000';
+
+  return {
+    schemaVersion: latest,
+    tableCount: Number(tablesRes?.cnt || 0),
+    migrationsApplied: appliedRes.results.map((row) => ({
+      version: row.version,
+      description: row.description,
+      appliedAt: row.applied_at,
+    })),
+  };
 }

@@ -9,6 +9,7 @@ import {
 import { RoxenMark, UserAvatar } from '@shared/components/RoxenMark';
 import { buildReferralUrl, parseReferralParam } from '@shared/domain';
 import {
+  authenticateWithTelegram,
   authenticateWithWallet,
   fetchCurrentUserProfile,
   fetchDownstreamTeam,
@@ -19,6 +20,7 @@ import {
   fetchUserTransactions,
   logoutUserSession,
 } from '@shared/services/userService';
+import { getTelegramInitData, initTelegramMiniApp } from '@shared/telegram';
 import {
   AccountStatus,
   type AirdropCampaign,
@@ -74,6 +76,7 @@ export function UserApp() {
 
   useEffect(() => {
     let mounted = true;
+    initTelegramMiniApp();
 
     void (async () => {
       try {
@@ -87,16 +90,41 @@ export function UserApp() {
         // Default state stays active until settings load
       }
 
+      const initData = getTelegramInitData();
       const existingToken = getUserSessionToken();
+      let authenticated = false;
+
       if (existingToken) {
         try {
           const loaded = await fetchCurrentUserProfile();
-          if (mounted) setProfile(loaded);
+          if (mounted) {
+            setProfile(loaded);
+            authenticated = true;
+          }
         } catch {
           setUserSessionToken(null);
           if (mounted) setProfile(null);
         }
       }
+
+      if (!authenticated && initData) {
+        try {
+          const res = await authenticateWithTelegram({
+            initData,
+            referralMemberId: parseReferralParam(),
+          });
+          if (mounted) {
+            setProfile(res.profile);
+          }
+        } catch (err) {
+          if (mounted) {
+            setAuthError(
+              err instanceof Error ? err.message : 'Unable to verify Telegram Mini App session.',
+            );
+          }
+        }
+      }
+
       if (mounted) setAuthReady(true);
     })();
 
@@ -148,7 +176,10 @@ export function UserApp() {
 
       setProfile(latestProfile);
       setDownstreamMembers(teamRes.members);
-      setReferralLink(teamRes.referralLink || buildReferralUrl(latestProfile.userId));
+      setReferralLink(
+        teamRes.referralLink ||
+          buildReferralUrl(latestProfile.userId, pubData.platformConfig?.telegramBotUsername),
+      );
       setTransactions(txRes.transactions);
       setRewardPayouts(txRes.rewardPayouts);
       setMiningStatus(miningRes);
@@ -324,7 +355,10 @@ export function UserApp() {
             miningRates={miningRates}
             transactions={transactions}
             activeCampaigns={activeCampaigns}
-            referralLink={referralLink || buildReferralUrl(profile.userId)}
+            referralLink={
+              referralLink ||
+              buildReferralUrl(profile.userId, platformConfig?.telegramBotUsername)
+            }
             onNavigate={setActiveTab}
             onRefresh={loadUserData}
           />
@@ -333,7 +367,10 @@ export function UserApp() {
           <TeamView
             profile={profile}
             platformConfig={platformConfig}
-            referralLink={referralLink || buildReferralUrl(profile.userId)}
+            referralLink={
+              referralLink ||
+              buildReferralUrl(profile.userId, platformConfig?.telegramBotUsername)
+            }
             downstreamMembers={downstreamMembers}
             loading={teamLoading}
           />

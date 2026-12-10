@@ -6,6 +6,7 @@ import {
   ExternalLink,
   LogOut,
   Save,
+  Send,
   Wallet,
   X,
 } from 'lucide-react';
@@ -27,6 +28,7 @@ import {
   compressAvatarFileToDataUrl,
   updateUserProfile,
 } from '@shared/services/userService';
+import { openTelegramLink } from '@shared/telegram';
 import {
   type PlatformConfig,
   type TransactionRecord,
@@ -336,9 +338,13 @@ export function ProfileView({
                 </p>
               </div>
               <div>
-                <p className="text-slate-400">Web3 Authentication</p>
-                <p className="font-mono text-sm text-cyan-200 mt-0.5">
-                  TON Connect Proof
+                <p className="text-slate-400">Identity &amp; Auth</p>
+                <p className="font-mono text-sm text-cyan-200 mt-0.5 truncate">
+                  {profile.telegramUsername
+                    ? `@${profile.telegramUsername.replace(/^@+/, '')}`
+                    : profile.telegramId && !/^wallet:/i.test(profile.telegramId)
+                      ? `TG ID ${profile.telegramId}`
+                      : 'TON Connect Proof'}
                 </p>
               </div>
               <div>
@@ -348,10 +354,22 @@ export function ProfileView({
                 </p>
               </div>
             </div>
-            <p className="text-xs text-slate-500">
-              Custom display name &amp; avatar are saved separately from your verified TON wallet
-              identity.
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs text-slate-500">
+                Custom display name &amp; avatar are saved separately from your verified Telegram &amp; TON
+                wallet identity.
+              </p>
+              {platformConfig?.telegramUrl && /^https:\/\//i.test(platformConfig.telegramUrl) && (
+                <button
+                  type="button"
+                  onClick={() => openTelegramLink(platformConfig.telegramUrl || '')}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-[#00F0FF] hover:text-white transition-colors cursor-pointer"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>Official Telegram Community</span>
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </section>

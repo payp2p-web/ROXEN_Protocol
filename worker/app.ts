@@ -1,4 +1,4 @@
-import { randomHex, randomUuid } from './lib/crypto';
+import { randomHex, randomUuid, sha256Hex, timingSafeEqual } from './lib/crypto';
 import {
   DUO_PRICE_GRAM,
   verifyAndProcessDuoRecord,
@@ -9,7 +9,7 @@ import {
   serializeProtocolSettings,
   serializeUser,
 } from './lib/protocolMapper';
-import { ensureDatabaseSchema } from './lib/schemaBootstrap';
+import { ensureDatabaseSchema, getMigrationStatus } from './lib/schemaBootstrap';
 import {
   allocateNextMemberId,
   authenticateRequest,
@@ -17,6 +17,11 @@ import {
   createSignedSessionToken,
   writeAuditLog,
 } from './lib/session';
+import {
+  extractReferralMemberIdFromParam,
+  sendTelegramBotMessage,
+  verifyTelegramInitData,
+} from './lib/telegramAuth';
 import {
   extractMsgHashFromBoc,
   formatTonAddressFriendly,
@@ -74,10 +79,12 @@ function isOriginAllowed(request: Request, env: WorkerEnv): boolean {
       if (extras.includes(origUrl.origin)) return true;
     }
 
-    // Allow configured Cloudflare Pages/Workers domains & local dev
+    // Allow configured Cloudflare Pages/Workers domains, Telegram WebApp & local dev
     if (
       origUrl.hostname.endsWith('.pages.dev') ||
       origUrl.hostname.endsWith('.workers.dev') ||
+      origUrl.hostname === 'web.telegram.org' ||
+      origUrl.hostname === 't.me' ||
       origUrl.hostname === 'localhost' ||
       origUrl.hostname === '127.0.0.1'
     ) {
@@ -87,6 +94,149 @@ function isOriginAllowed(request: Request, env: WorkerEnv): boolean {
     return false;
   }
   return false;
+}
+
+async function createMemberWithReferrals(params: {
+  env: WorkerEnv;
+  accountIdentifier: string;
+  telegramUsername?: string;
+  telegramFirstName?: string;
+  telegramLastName?: string;
+  telegramPhotoUrl?: string;
+  displayName?: string;
+  friendlyAddress?: string;
+  walletNormalized?: string;
+  publicKey?: string;
+  walletVerifiedAt?: string | null;
+  referralMemberId?: number | null;
+}): Promise<DbUserRow | null> {
+  const { env } = params;
+  const nowIso = new Date().toISOString();
+  const userId = randomUuid();
+  const memberId = await allocateNextMemberId(env.DB);
+  const defaultUsername = `User${memberId}`;
+  const customName = String(params.displayName || '').trim().slice(0, 40);
+  const initialName = customName || defaultUsername;
+
+  const candidateRefMemberId =
+    params.referralMemberId && Number.isInteger(Number(params.referralMemberId))
+      ? Number(params.referralMemberId)
+      : null;
+
+  let directReferrer: DbUserRow | null = null;
+  if (candidateRefMemberId && candidateRefMemberId !== memberId) {
+    directReferrer = await env.DB.prepare(
+      `SELECT * FROM users WHERE member_id = ? AND account_status = 'ACTIVE' LIMIT 1`,
+    )
+      .bind(candidateRefMemberId)
+      .first<DbUserRow>();
+  }
+
+  const referredById = directReferrer ? directReferrer.id : null;
+  const referredByMemberId = directReferrer ? directReferrer.member_id : 0;
+  const secondUplineId = directReferrer?.referred_by_id || null;
+  const secondUplineMemberId = directReferrer?.referred_by_member_id || 0;
+  const networkDepth = directReferrer ? directReferrer.network_depth + 1 : 0;
+
+  await env.DB.prepare(
+    `INSERT INTO users (
+      id, member_id, telegram_id, telegram_username, telegram_first_name, telegram_last_name,
+      telegram_photo_url, display_name, default_username, avatar_url,
+      referred_by_id, referred_by_member_id, second_upline_id, second_upline_member_id,
+      network_depth, wallet_address, wallet_normalized, wallet_public_key, wallet_verified_at,
+      created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  )
+    .bind(
+      userId,
+      memberId,
+      params.accountIdentifier,
+      String(params.telegramUsername || '').slice(0, 64),
+      String(params.telegramFirstName || '').slice(0, 64),
+      String(params.telegramLastName || '').slice(0, 64),
+      String(params.telegramPhotoUrl || '').slice(0, 400),
+      initialName,
+      defaultUsername,
+      String(params.telegramPhotoUrl || '').slice(0, 400),
+      referredById,
+      referredByMemberId,
+      secondUplineId,
+      secondUplineMemberId,
+      networkDepth,
+      params.friendlyAddress || '',
+      params.walletNormalized || '',
+      params.publicKey || '',
+      params.walletVerifiedAt ?? null,
+      nowIso,
+      nowIso,
+    )
+    .run();
+
+  if (directReferrer) {
+    await env.DB.prepare(
+      `INSERT OR IGNORE INTO referrals (id, referrer_user_id, referred_user_id, level, created_at)
+       VALUES (?, ?, ?, 1, ?)`,
+    )
+      .bind(randomUuid(), directReferrer.id, userId, nowIso)
+      .run();
+
+    if (secondUplineId) {
+      await env.DB.prepare(
+        `INSERT OR IGNORE INTO referrals (id, referrer_user_id, referred_user_id, level, created_at)
+         VALUES (?, ?, ?, 2, ?)`,
+      )
+        .bind(randomUuid(), secondUplineId, userId, nowIso)
+        .run();
+    }
+
+    await env.DB.prepare(
+      `UPDATE users
+       SET direct_partners_count = direct_partners_count + 1,
+           total_team_count = total_team_count + 1,
+           updated_at = ?
+       WHERE id = ?`,
+    )
+      .bind(nowIso, directReferrer.id)
+      .run();
+
+    const updatedDirect = await env.DB.prepare(
+      `SELECT direct_partners_count, duo_status FROM users WHERE id = ?`,
+    )
+      .bind(directReferrer.id)
+      .first<{ direct_partners_count: number; duo_status: string }>();
+    if (updatedDirect && updatedDirect.duo_status === 'ACTIVE') {
+      const exactLvl = Math.max(
+        1,
+        Math.floor(Math.sqrt(updatedDirect.direct_partners_count + 1)),
+      );
+      await env.DB.prepare(`UPDATE users SET nft_level = ? WHERE id = ?`)
+        .bind(exactLvl, directReferrer.id)
+        .run();
+    }
+
+    let ancestorId: string | null = directReferrer.referred_by_id;
+    let hop = 0;
+    const visited = new Set<string>([userId, directReferrer.id]);
+    while (ancestorId && hop < 100 && !visited.has(ancestorId)) {
+      visited.add(ancestorId);
+      await env.DB.prepare(
+        `UPDATE users SET total_team_count = total_team_count + 1, updated_at = ? WHERE id = ?`,
+      )
+        .bind(nowIso, ancestorId)
+        .run();
+      const parent = await env.DB.prepare(
+        `SELECT referred_by_id FROM users WHERE id = ? LIMIT 1`,
+      )
+        .bind(ancestorId)
+        .first<{ referred_by_id: string | null }>();
+      ancestorId = parent?.referred_by_id || null;
+      hop += 1;
+    }
+  }
+
+  return env.DB.prepare(`SELECT * FROM users WHERE id = ? LIMIT 1`)
+    .bind(userId)
+    .first<DbUserRow>();
 }
 
 function withCorsHeaders(request: Request, env: WorkerEnv, response: Response): Response {
@@ -147,14 +297,21 @@ async function dispatchApiRequest(
 
     await ensureDatabaseSchema(env.DB);
 
-    // 1. Health Check
+    // 1. Health Check & Migration Ledger Status
     if (path === '/api/health' && method === 'GET') {
       await env.DB.prepare('SELECT 1 AS ok').first();
-      const settings = await getProtocolSettings(env);
+      const [settings, migrationStatus] = await Promise.all([
+        getProtocolSettings(env),
+        getMigrationStatus(env.DB),
+      ]);
       return jsonResponse({
         ok: true,
         database: 'cloudflare-d1',
-        authMode: 'web_ton_connect',
+        schemaVersion: migrationStatus.schemaVersion,
+        tableCount: migrationStatus.tableCount,
+        migrationsApplied: migrationStatus.migrationsApplied,
+        authMode: 'hybrid_telegram_and_web3',
+        telegramBotConfigured: Boolean(env.TELEGRAM_BOT_TOKEN?.trim()),
         tonNetwork: settings.ton_network || 'mainnet',
         serverTime: new Date().toISOString(),
       });
@@ -163,7 +320,7 @@ async function dispatchApiRequest(
     // 2. Public Settings & Campaigns
     if (path === '/api/public/settings' && method === 'GET') {
       const settings = await getProtocolSettings(env);
-      const serialized = serializeProtocolSettings(settings);
+      const serialized = serializeProtocolSettings(settings, env.TELEGRAM_BOT_USERNAME || '');
       const campsRes = await env.DB.prepare(
         `SELECT * FROM airdrop_campaigns WHERE status = 'ACTIVE' ORDER BY created_at DESC LIMIT 20`,
       ).all();
@@ -171,6 +328,252 @@ async function dispatchApiRequest(
         ...serialized,
         activeCampaigns: campsRes.results,
       });
+    }
+
+    // 2b. Telegram Mini App Login / Registration via HMAC-SHA256 initData
+    if (path === '/api/auth/telegram' && method === 'POST') {
+      const ip = resolveClientIp(request);
+      const allowed = await checkRateLimit(env.DB, `tg_auth:${ip}`, 40, 60);
+      if (!allowed) {
+        return errorResponse('Too many authentication attempts. Please wait a moment.', 429);
+      }
+
+      const body = await parseJsonBody<{
+        initData?: string;
+        referralMemberId?: number | null;
+      }>(request);
+
+      let verified;
+      try {
+        verified = await verifyTelegramInitData(
+          String(body.initData || ''),
+          env.TELEGRAM_BOT_TOKEN || '',
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Telegram WebApp verification failed.';
+        const status = msg.includes('TELEGRAM_BOT_TOKEN') ? 503 : 401;
+        return errorResponse(msg, status);
+      }
+
+      const telegramId = String(verified.user.id);
+      const tgUsername = String(verified.user.username || '').trim().slice(0, 64);
+      const tgFirstName = String(verified.user.first_name || '').trim().slice(0, 64);
+      const tgLastName = String(verified.user.last_name || '').trim().slice(0, 64);
+      const tgPhotoUrl = String(verified.user.photo_url || '').trim().slice(0, 400);
+      const fullTgName = [tgFirstName, tgLastName].filter(Boolean).join(' ').trim();
+      const nowIso = new Date().toISOString();
+
+      let user = await env.DB.prepare(`SELECT * FROM users WHERE telegram_id = ? LIMIT 1`)
+        .bind(telegramId)
+        .first<DbUserRow>();
+
+      let isNewAccount = false;
+
+      if (user) {
+        await env.DB.prepare(
+          `UPDATE users
+           SET telegram_username = ?,
+               telegram_first_name = ?,
+               telegram_last_name = ?,
+               telegram_photo_url = ?,
+               avatar_url = CASE WHEN avatar_url = '' THEN ? ELSE avatar_url END,
+               updated_at = ?
+           WHERE id = ?`,
+        )
+          .bind(tgUsername, tgFirstName, tgLastName, tgPhotoUrl, tgPhotoUrl, nowIso, user.id)
+          .run();
+
+        user = await env.DB.prepare(`SELECT * FROM users WHERE id = ? LIMIT 1`)
+          .bind(user.id)
+          .first<DbUserRow>();
+      } else {
+        isNewAccount = true;
+        const candidateRef =
+          body.referralMemberId ?? extractReferralMemberIdFromParam(verified.startParam);
+        user = await createMemberWithReferrals({
+          env,
+          accountIdentifier: telegramId,
+          telegramUsername: tgUsername,
+          telegramFirstName: tgFirstName,
+          telegramLastName: tgLastName,
+          telegramPhotoUrl: tgPhotoUrl,
+          displayName: fullTgName || (tgUsername ? `@${tgUsername}` : ''),
+          referralMemberId: candidateRef,
+        });
+      }
+
+      if (!user) {
+        return errorResponse('Failed to load or create Telegram member account.', 500);
+      }
+      if (user.account_status === 'SUSPENDED') {
+        return errorResponse('Account suspended by administrator.', 403);
+      }
+
+      const session = await createSignedSessionToken(env, user.id, 'telegram_webapp');
+      return jsonResponse({
+        token: session.token,
+        expiresAt: session.expiresAt,
+        isNewAccount,
+        profile: serializeUser(user),
+      });
+    }
+
+    // 2c. Telegram Bot Webhook (unified with roxen-db)
+    if (path === '/api/telegram/webhook' && method === 'POST') {
+      const configuredSecret = env.TELEGRAM_WEBHOOK_SECRET?.trim() || '';
+      if (configuredSecret) {
+        const providedSecret = request.headers.get('X-Telegram-Bot-Api-Secret-Token') || '';
+        if (!providedSecret || !timingSafeEqual(providedSecret, configuredSecret)) {
+          return errorResponse('Unauthorized Telegram webhook request.', 401);
+        }
+      }
+
+      const botToken = env.TELEGRAM_BOT_TOKEN?.trim() || '';
+      const update = await parseJsonBody<{
+        message?: {
+          text?: string;
+          chat?: { id?: number; type?: string };
+          from?: {
+            id?: number;
+            is_bot?: boolean;
+            first_name?: string;
+            last_name?: string;
+            username?: string;
+          };
+        };
+      }>(request);
+
+      const msg = update.message;
+      const from = msg?.from;
+      const chatId = msg?.chat?.id;
+      const text = String(msg?.text || '').trim();
+
+      if (!msg || !from || !from.id || from.is_bot || !chatId || !text) {
+        return jsonResponse({ ok: true, ignored: true });
+      }
+
+      const settings = await getProtocolSettings(env);
+      const botUsername = (settings.telegram_bot_username || env.TELEGRAM_BOT_USERNAME || '')
+        .trim()
+        .replace(/^@+/, '');
+      const appBase = (env.APP_URL || url.origin).replace(/\/+$/, '');
+      const telegramId = String(from.id);
+      const tgUsername = String(from.username || '').trim().slice(0, 64);
+      const tgFirst = String(from.first_name || '').trim().slice(0, 64);
+      const tgLast = String(from.last_name || '').trim().slice(0, 64);
+      const fullTgName = [tgFirst, tgLast].filter(Boolean).join(' ').trim();
+
+      let user = await env.DB.prepare(`SELECT * FROM users WHERE telegram_id = ? LIMIT 1`)
+        .bind(telegramId)
+        .first<DbUserRow>();
+
+      const parts = text.split(/\s+/);
+      const command = parts[0].split('@')[0].toLowerCase();
+      const commandArg = parts[1] || '';
+
+      if (!user) {
+        const refId = command === '/start' ? extractReferralMemberIdFromParam(commandArg) : null;
+        user = await createMemberWithReferrals({
+          env,
+          accountIdentifier: telegramId,
+          telegramUsername: tgUsername,
+          telegramFirstName: tgFirst,
+          telegramLastName: tgLast,
+          displayName: fullTgName || (tgUsername ? `@${tgUsername}` : ''),
+          referralMemberId: refId,
+        });
+      }
+
+      if (!user) {
+        return jsonResponse({ ok: false });
+      }
+
+      const launchWebUrl = appBase.startsWith('https://') ? appBase : '';
+      const botAppLink = botUsername
+        ? `https://t.me/${botUsername}?startapp=ref_${user.member_id}`
+        : `${appBase}/?ref=${user.member_id}`;
+
+      if (command === '/admincode') {
+        const adminRow = await env.DB.prepare(`SELECT role FROM admin_roles WHERE user_id = ? LIMIT 1`)
+          .bind(user.id)
+          .first<{ role: string }>();
+
+        if (!adminRow) {
+          await sendTelegramBotMessage({
+            botToken,
+            chatId,
+            text: `Your Telegram ID (${telegramId}) does not hold an active ROXEN Admin role.`,
+          });
+          return jsonResponse({ ok: true });
+        }
+
+        const randomBytes = new Uint32Array(1);
+        crypto.getRandomValues(randomBytes);
+        const sixDigitCode = String(100000 + (randomBytes[0] % 900000));
+        const codeHash = await sha256Hex(sixDigitCode);
+        const now = new Date();
+        const expiresAt = new Date(now.getTime() + 10 * 60 * 1000).toISOString();
+
+        await env.DB.prepare(
+          `INSERT INTO admin_login_codes (code_hash, telegram_id, user_id, expires_at, created_at)
+           VALUES (?, ?, ?, ?, ?)`,
+        )
+          .bind(codeHash, telegramId, user.id, expiresAt, now.toISOString())
+          .run();
+
+        await sendTelegramBotMessage({
+          botToken,
+          chatId,
+          text: `ROXEN Admin Login Code: ${sixDigitCode}\n\nRole: ${adminRow.role}\nValid for 10 minutes (single use). Never share this code.`,
+        });
+        return jsonResponse({ ok: true });
+      }
+
+      if (command === '/status') {
+        await sendTelegramBotMessage({
+          botToken,
+          chatId,
+          text:
+            `ROXEN Protocol Account (#${user.member_id})\n` +
+            `• DUO Status: ${user.duo_status}\n` +
+            `• Direct Partners: ${user.direct_partners_count}\n` +
+            `• GRAM Balance: ${Number(user.gram_balance || 0).toFixed(4)}\n` +
+            `• Mined ROXEN: ${Number(user.mining_token_balance || 0).toFixed(2)}\n` +
+            `• TON Wallet: ${user.wallet_address || 'Not connected'}`,
+          inlineKeyboard: launchWebUrl
+            ? [[{ text: 'Open ROXEN Mini App', web_app: { url: launchWebUrl } }]]
+            : undefined,
+        });
+        return jsonResponse({ ok: true });
+      }
+
+      if (command === '/referral') {
+        const webLink = `${appBase}/?ref=${user.member_id}`;
+        await sendTelegramBotMessage({
+          botToken,
+          chatId,
+          text:
+            `Your ROXEN Referral Links (Member #${user.member_id}):\n\n` +
+            `Telegram Mini App:\n${botAppLink}\n\n` +
+            `Website Link:\n${webLink}`,
+        });
+        return jsonResponse({ ok: true });
+      }
+
+      // Default /start or fallback command
+      await sendTelegramBotMessage({
+        botToken,
+        chatId,
+        text:
+          `Welcome to ROXEN Protocol, ${user.display_name} (Member #${user.member_id})!\n\n` +
+          `Your account is synchronized across Telegram and the ROXEN Web Portal.\n` +
+          `• DUO Status: ${user.duo_status}\n` +
+          `• Commands: /status, /referral, /admincode`,
+        inlineKeyboard: launchWebUrl
+          ? [[{ text: 'Launch ROXEN Portal', web_app: { url: launchWebUrl } }]]
+          : undefined,
+      });
+      return jsonResponse({ ok: true });
     }
 
     // 3. Public TON Connect Login Challenge Nonce
@@ -295,127 +698,23 @@ async function dispatchApiRequest(
           .first<DbUserRow>();
       } else {
         isNewAccount = true;
-        const userId = randomUuid();
-        const memberId = await allocateNextMemberId(env.DB);
-        const defaultUsername = `User${memberId}`;
         const customName = String(body.displayName || '').trim().slice(0, 40);
-        const initialName = customName || defaultUsername;
         const accountIdentifier = `wallet:${walletNormalized}`;
-
         const candidateRefMemberId =
           body.referralMemberId && Number.isInteger(Number(body.referralMemberId))
             ? Number(body.referralMemberId)
             : null;
 
-        let directReferrer: DbUserRow | null = null;
-        if (candidateRefMemberId && candidateRefMemberId !== memberId) {
-          directReferrer = await env.DB.prepare(
-            `SELECT * FROM users WHERE member_id = ? AND account_status = 'ACTIVE' LIMIT 1`,
-          )
-            .bind(candidateRefMemberId)
-            .first<DbUserRow>();
-        }
-
-        const referredById = directReferrer ? directReferrer.id : null;
-        const referredByMemberId = directReferrer ? directReferrer.member_id : 0;
-        const secondUplineId = directReferrer?.referred_by_id || null;
-        const secondUplineMemberId = directReferrer?.referred_by_member_id || 0;
-        const networkDepth = directReferrer ? directReferrer.network_depth + 1 : 0;
-
-        await env.DB.prepare(
-          `INSERT INTO users (
-            id, member_id, telegram_id, telegram_username, telegram_first_name, telegram_last_name,
-            telegram_photo_url, display_name, default_username, avatar_url,
-            referred_by_id, referred_by_member_id, second_upline_id, second_upline_member_id,
-            network_depth, wallet_address, wallet_normalized, wallet_public_key, wallet_verified_at,
-            created_at, updated_at
-          ) VALUES (?, ?, ?, '', '', '', '', ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-          .bind(
-            userId,
-            memberId,
-            accountIdentifier,
-            initialName,
-            defaultUsername,
-            referredById,
-            referredByMemberId,
-            secondUplineId,
-            secondUplineMemberId,
-            networkDepth,
-            friendlyAddress,
-            walletNormalized,
-            publicKey,
-            nowIso,
-            nowIso,
-            nowIso,
-          )
-          .run();
-
-        if (directReferrer) {
-          await env.DB.prepare(
-            `INSERT OR IGNORE INTO referrals (id, referrer_user_id, referred_user_id, level, created_at)
-             VALUES (?, ?, ?, 1, ?)`,
-          )
-            .bind(randomUuid(), directReferrer.id, userId, nowIso)
-            .run();
-
-          if (secondUplineId) {
-            await env.DB.prepare(
-              `INSERT OR IGNORE INTO referrals (id, referrer_user_id, referred_user_id, level, created_at)
-               VALUES (?, ?, ?, 2, ?)`,
-            )
-              .bind(randomUuid(), secondUplineId, userId, nowIso)
-              .run();
-          }
-
-          await env.DB.prepare(
-            `UPDATE users
-             SET direct_partners_count = direct_partners_count + 1,
-                 total_team_count = total_team_count + 1,
-                 updated_at = ?
-             WHERE id = ?`,
-          )
-            .bind(nowIso, directReferrer.id)
-            .run();
-
-          const updatedDirect = await env.DB.prepare(
-            `SELECT direct_partners_count, duo_status FROM users WHERE id = ?`,
-          )
-            .bind(directReferrer.id)
-            .first<{ direct_partners_count: number; duo_status: string }>();
-          if (updatedDirect && updatedDirect.duo_status === 'ACTIVE') {
-            const exactLvl = Math.max(
-              1,
-              Math.floor(Math.sqrt(updatedDirect.direct_partners_count + 1)),
-            );
-            await env.DB.prepare(`UPDATE users SET nft_level = ? WHERE id = ?`)
-              .bind(exactLvl, directReferrer.id)
-              .run();
-          }
-
-          let ancestorId: string | null = directReferrer.referred_by_id;
-          let hop = 0;
-          const visited = new Set<string>([userId, directReferrer.id]);
-          while (ancestorId && hop < 100 && !visited.has(ancestorId)) {
-            visited.add(ancestorId);
-            await env.DB.prepare(
-              `UPDATE users SET total_team_count = total_team_count + 1, updated_at = ? WHERE id = ?`,
-            )
-              .bind(nowIso, ancestorId)
-              .run();
-            const parent = await env.DB.prepare(
-              `SELECT referred_by_id FROM users WHERE id = ? LIMIT 1`,
-            )
-              .bind(ancestorId)
-              .first<{ referred_by_id: string | null }>();
-            ancestorId = parent?.referred_by_id || null;
-            hop += 1;
-          }
-        }
-
-        user = await env.DB.prepare(`SELECT * FROM users WHERE id = ? LIMIT 1`)
-          .bind(userId)
-          .first<DbUserRow>();
+        user = await createMemberWithReferrals({
+          env,
+          accountIdentifier,
+          displayName: customName,
+          friendlyAddress,
+          walletNormalized,
+          publicKey,
+          walletVerifiedAt: nowIso,
+          referralMemberId: candidateRefMemberId,
+        });
       }
 
       if (!user) {
@@ -690,12 +989,19 @@ async function dispatchApiRequest(
         }
       }
 
+      const settings = await getProtocolSettings(env);
+      const botUsername = (settings.telegram_bot_username || env.TELEGRAM_BOT_USERNAME || '')
+        .trim()
+        .replace(/^@+/, '');
       const appBase = (env.APP_URL || url.origin).replace(/\/+$/, '');
       const websiteReferralLink = `${appBase}/?ref=${auth.user.member_id}`;
+      const telegramReferralLink = botUsername
+        ? `https://t.me/${botUsername}?startapp=ref_${auth.user.member_id}`
+        : websiteReferralLink;
 
       return jsonResponse({
         members: team.map(serializeUser),
-        referralLink: websiteReferralLink,
+        referralLink: telegramReferralLink,
         webFallbackLink: websiteReferralLink,
       });
     }
