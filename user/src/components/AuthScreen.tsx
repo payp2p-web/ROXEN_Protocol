@@ -26,6 +26,7 @@ interface AuthScreenProps {
   walletModalOpen: boolean;
   busyWallet: TonWalletOption | null;
   error: string | null;
+  errorSource?: 'wallet' | 'telegram' | null;
   onOpenWalletModal: () => void;
   onCloseWalletModal: () => void;
   onSelectTonWallet: (wallet: TonWalletOption) => Promise<void>;
@@ -36,6 +37,7 @@ export function AuthScreen({
   walletModalOpen,
   busyWallet,
   error,
+  errorSource,
   onOpenWalletModal,
   onCloseWalletModal,
   onSelectTonWallet,
@@ -217,7 +219,11 @@ export function AuthScreen({
             <div className="max-w-lg mx-auto rounded-2xl border border-rose-400/40 bg-rose-950/45 p-4 text-xs sm:text-sm text-rose-100 text-left flex items-start gap-3">
               <AlertCircle className="w-5 h-5 text-rose-300 shrink-0 mt-0.5" />
               <div className="space-y-1">
-                <p className="font-semibold text-white">TON Wallet Verification</p>
+                <p className="font-semibold text-white">
+                  {errorSource === 'telegram'
+                    ? 'Telegram Mini App Verification'
+                    : 'TON Wallet Verification'}
+                </p>
                 <p className="text-rose-100/90 leading-relaxed">{error}</p>
               </div>
             </div>

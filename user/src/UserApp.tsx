@@ -56,6 +56,7 @@ export function UserApp() {
   const [busyWallet, setBusyWallet] = useState<TonWalletOption | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authErrorSource, setAuthErrorSource] = useState<'wallet' | 'telegram' | null>(null);
 
   const [platformConfig, setPlatformConfig] = useState<PlatformConfig | null>(null);
   const [miningRates, setMiningRates] = useState<MiningRatesConfig | null>(null);
@@ -118,8 +119,13 @@ export function UserApp() {
           }
         } catch (err) {
           if (mounted) {
+            const msg =
+              err instanceof Error ? err.message : 'Unable to verify Telegram Mini App session.';
+            setAuthErrorSource('telegram');
             setAuthError(
-              err instanceof Error ? err.message : 'Unable to verify Telegram Mini App session.',
+              msg.includes('TELEGRAM_BOT_TOKEN')
+                ? `${msg} Add TELEGRAM_BOT_TOKEN to roxen-worker for Telegram Mini App login, or connect with TON Wallet below.`
+                : msg,
             );
           }
         }
@@ -135,6 +141,7 @@ export function UserApp() {
 
   const handleSelectTonWallet = async (wallet: TonWalletOption) => {
     setAuthError(null);
+    setAuthErrorSource(null);
     setBusyWallet(wallet);
     try {
       const conn = await connectTonWalletForLogin(
@@ -153,6 +160,7 @@ export function UserApp() {
       setWalletModalOpen(false);
     } catch (err) {
       setUserSessionToken(null);
+      setAuthErrorSource('wallet');
       setAuthError(
         err instanceof Error ? err.message : 'Unable to verify TON wallet signature.',
       );
@@ -255,8 +263,10 @@ export function UserApp() {
         walletModalOpen={walletModalOpen}
         busyWallet={busyWallet}
         error={authError}
+        errorSource={authErrorSource}
         onOpenWalletModal={() => {
           setAuthError(null);
+          setAuthErrorSource(null);
           setWalletModalOpen(true);
         }}
         onCloseWalletModal={() => setWalletModalOpen(false)}
